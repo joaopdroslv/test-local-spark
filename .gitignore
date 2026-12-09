@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local overrides of compose variables (e.g. LAKE_ACCESS_KEY / LAKE_SECRET_KEY)
+.env
+
+# Tool caches
+.ruff_cache/
+.pytest_cache/
+
+# Generated datasets: everything under data/ except the placeholder that keeps the folder
+data/*
+!data/.gitkeep

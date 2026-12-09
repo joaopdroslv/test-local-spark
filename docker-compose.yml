@@ -1,0 +1,65 @@
+# Local infrastructure of the sales pipeline.
+#
+#   docker compose up -d      # start (works from the Windows host and from the devcontainer)
+#   docker compose ps         # status / health
+#   docker compose down       # stop and remove the containers (the data volume is kept)
+#   docker compose down -v    # ... and also delete all lake data
+#
+# Today: the data lake's object storage. RustFS is an S3-compatible object store, playing
+# the role of AWS S3 / Azure ADLS / GCS in a real platform: one bucket per layer.
+#   S3 API   http://localhost:9100   (from other containers: http://rustfs:9000)
+#   Console  http://localhost:9101   (user / password below)
+#
+# This Docker daemon is shared with other projects (see "Docker on this machine" in
+# CLAUDE.md): fixed subnet and host ports chosen not to collide with them.
+name: sales-pipeline
+
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.6
+    environment:
+      # Local development credentials only. Override them with environment variables
+      # or a .env file next to this compose file (never commit real secrets). Same variable
+      # names the pipeline reads (src/sales_pipeline/config.py): one setting, one name
+      RUSTFS_ACCESS_KEY: ${SALES_PIPELINE_LAKE_ACCESS_KEY:-sales-pipeline}
+      RUSTFS_SECRET_KEY: ${SALES_PIPELINE_LAKE_SECRET_KEY:-sales-pipeline-secret}
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports:
+      - "9100:9000" # S3 API
+      - "9101:9001" # web console
+    volumes:
+      # Named volume, not a bind mount: Docker manages it inside its own filesystem,
+      # which is fast and works the same when compose runs from the devcontainer
+      - lake-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9000/health || wget -qO- http://localhost:9000/health"]
+      interval: 10s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  # One-shot: creates the buckets (no-op when they exist), lists them, then exits
+  storage-init:
+    image: amazon/aws-cli:2.43.2
+    environment:
+      AWS_ACCESS_KEY_ID: ${SALES_PIPELINE_LAKE_ACCESS_KEY:-sales-pipeline}
+      AWS_SECRET_ACCESS_KEY: ${SALES_PIPELINE_LAKE_SECRET_KEY:-sales-pipeline-secret}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://rustfs:9000
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - for bucket in landing bronze silver gold; do aws s3 mb s3://$$bucket 2>/dev/null || true; done; aws s3 ls
+    depends_on:
+      rustfs:
+        condition: service_healthy
+
+volumes:
+  lake-data:
+
+networks:
+  default:
+    ipam:
+      config:
+        # Fixed on purpose: left to Docker, a project can take a range another stack on
+        # this machine depends on (it already happened with 172.18.0.0/16)
+        - subnet: 172.30.215.0/24

@@ -1,0 +1,37 @@
+[project]
+name = "sales-pipeline"
+version = "0.1.0"
+description = "Local PySpark sales pipeline, evolved step by step toward production standards"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "pyspark>=4.2.0",
+]
+
+[build-system]
+# uv's own build backend. With the default src layout it packages `src/sales_pipeline`
+# (the module name is derived from the distribution name: sales-pipeline -> sales_pipeline)
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "chispa>=0.12.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# importlib: tests import the installed package (src layout), never files from the CWD
+addopts = ["--import-mode=importlib", "-ra"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src"]
+
+[tool.ruff.lint]
+# E/F: pycodestyle + pyflakes, I: import sorting (replaces isort),
+# UP: modern Python syntax, B: likely bugs (flake8-bugbear)
+select = ["E", "F", "I", "UP", "B"]

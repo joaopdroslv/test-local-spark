@@ -1,0 +1,41 @@
+{
+  "name": "spark-local",
+  "build": { "dockerfile": "Dockerfile" },
+
+  "features": {
+    // Docker CLI + Compose inside the container, talking to the HOST's Docker daemon
+    // (the socket is mounted in): containers started from here are siblings of this one,
+    // not nested. moby=false installs Docker CE instead of Moby, which has no packages for
+    // this image's Debian release (trixie)
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": { "moby": false }
+  },
+
+  // Keep the .venv OUTSIDE the mounted Windows folder (bind mounts are slow with many files)
+  "containerEnv": {
+    "UV_PROJECT_ENVIRONMENT": "/home/vscode/.venv"
+  },
+
+  // The daemon runs on the host, so bind mount paths in compose files must be host paths:
+  // use ${LOCAL_WORKSPACE_FOLDER} instead of the container's /workspaces/... path
+  "remoteEnv": {
+    "LOCAL_WORKSPACE_FOLDER": "${localWorkspaceFolder}"
+  },
+
+  // Install exactly what is pinned in uv.lock
+  "postCreateCommand": "uv sync --frozen",
+
+  // Spark UI reachable from the Windows browser
+  "forwardPorts": [4040],
+  "portsAttributes": {
+    "4040": { "label": "Spark UI" }
+  },
+
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python"],
+      "settings": {
+        "python.defaultInterpreterPath": "/home/vscode/.venv/bin/python"
+      }
+    }
+  }
+}

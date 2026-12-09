@@ -1,0 +1,154 @@
+# TODO: production-readiness roadmap
+
+Roadmap to turn this project from "a notebook disguised as scripts" into a PySpark pipeline that looks and behaves like a real big data project.
+
+**How to use this file**
+- Steps are in the suggested implementation order; each one builds on the previous ones.
+- Every numbered substep (`2.1`, `2.2`, ...) is meant to be **one commit**: small enough to review and study before moving on.
+- If a substep turns out bigger than expected, split it here first, then implement.
+- Tick the checkbox in the same commit that completes the substep.
+
+---
+
+## Step 1: Repo hygiene
+
+- [x] **1.1** Replace `black` + `isort` (currently runtime deps) with `ruff` as a dev dependency (`uv add --dev ruff`), configured in `pyproject.toml`
+- [x] **1.2** Run `ruff format` + `ruff check --fix` over the existing code (formatting-only commit, no logic changes)
+- [x] **1.3** Rename the project in `pyproject.toml` (currently `test-local-spark`) and write a real `description`
+- [x] **1.4** Write `README.md` (currently empty): goal, devcontainer setup, how to generate data, how to run the jobs
+
+## Step 2: Project structure
+
+Pure refactor: **the behavior stays the same** (same data generated, same analyses printed). New behavior comes in later steps.
+
+Target layout:
+```
+src/sales_pipeline/
+  __init__.py
+  config.py         # settings from env vars
+  spark.py          # build_spark()
+  schemas.py        # explicit StructTypes
+  logging_setup.py
+  transforms/       # pure functions: DataFrame -> DataFrame
+  quality/          # data quality checks (used from Step 6)
+  jobs/             # entrypoints: one main() per job
+tests/
+data/               # all generated/landed data (gitignored)
+```
+
+- [x] **2.1** Folder skeleton only: `src/sales_pipeline/` with `transforms/`, `quality/`, `jobs/` (empty `__init__.py` in Python packages), `tests/` and `data/` with `.gitkeep`. Old scripts untouched.
+- [x] **2.2** Make `sales_pipeline` an installable package (build backend + src layout in `pyproject.toml`), so `uv sync` installs it and `uv run python -c "import sales_pipeline"` works
+- [x] **2.3** `schemas.py`: explicit `StructType` for the **current** flat sales schema (what `generate_data.py` writes today)
+- [x] **2.4** `config.py`: settings dataclass read from env vars with defaults (data paths under `data/` until the lake moves to S3 in Step 5, app name, driver memory); update `.gitignore` for `data/`
+- [x] **2.5** `spark.py`: `build_spark(app_name)` **without a hardcoded `.master()`**; local mode only as a configurable default
+- [x] **2.6** `logging_setup.py`: standard `logging` configuration (format, level from env) to replace `print`
+- [x] **2.7** Move the generator to `jobs/generate_data.py`: `main()`, `argparse` (`--rows`, `--output`, `--rows-per-partition`), using config/spark/logging; delete `src/generate_data.py`
+- [x] **2.8** Extract the 5 analyses from `transform_data.py` into `transforms/sales_analytics.py` as pure functions (`DataFrame -> DataFrame`, no I/O, no `show()`)
+- [x] **2.9** Move the transform script to `jobs/analyze_sales.py`: `main()`, `argparse`, logging; replace the blocking `input()` with an opt-in `--keep-ui` flag; delete `src/transform_data.py`
+- [x] **2.10** Update `README.md` and `CLAUDE.md` with the new layout and commands
+
+## Step 3: Tests
+
+- [x] **3.1** Add `pytest` + `chispa` as dev deps; `tests/conftest.py` with a session-scoped `SparkSession` fixture (`local[1]`, low shuffle partitions); one smoke test
+- [x] **3.2** Unit tests for each function in `transforms/sales_analytics.py` using small hand-built DataFrames
+
+## Step 4: A real, big dataset
+
+Goal: replace the small synthetic flat dataset with a **real, big public dataset**, understood (profiled) and described (data contract) before any pipeline is built on it.
+
+**The dataset: REES46 "eCommerce behavior data from multi category store"** (Open CDP project; [Kaggle](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store), with a [Hugging Face mirror](https://huggingface.co/datasets/kevykibbz/ecommerce-behavior-data-from-multi-category-store_oct-nov_2019) of the monthly files as `.gz`). Events of a large online store: `event_time`, `event_type` (`view`, `cart`, `remove_from_cart`, `purchase`), `product_id`, `category_id`, `category_code`, `brand`, `price`, `user_id`, `user_session`. Reported by third parties (to be confirmed in 4.1 / 4.2): Oct + Nov 2019 hold ~110 million rows (~42M + ~67M), ~14.7 GB of CSV (~4.3 GB gzipped); the full dataset runs to Apr 2020; it contains fully identical duplicate rows. Chosen over NYC Taxi because it is e-commerce (closest to the sales theme) and already an event stream with timestamps, so replaying it as a live source (Step 5) is natural.
+
+The source files live outside the lake (`data/source/rees46/`, gitignored): they play the source system's database.
+
+Substeps:
+- [ ] **4.1** Get the dataset: a small download script (`scripts/download_rees46.py` or similar) fetching the Oct + Nov 2019 files into `data/source/rees46/`, idempotent (skips files already there) and with a size / checksum check. Start with one month if disk or time is short
+- [ ] **4.2** **Profile it with Spark** (`jobs/profile_source.py`): row counts per file and event type, time range and whether the files are sorted by `event_time`, nulls per column (`brand`, `category_code`, `user_session`), exact duplicate rows, price distribution (zeros, outliers), distinct users / products / sessions, skew (top users and products). Findings go into the contract (4.3)
+- [ ] **4.3** **Data contract** (`docs/data-contract.md`) for the events as the producer will deliver them to `landing` (Step 5): fields, types, nullability, allowed values, what the producer adds (e.g. an `event_id` and the replay timestamps), the landing layout (`s3://landing/events/date=.../hour=.../batch-...jsonl.gz`, by arrival time), delivery guarantees and known data issues (from 4.2). `schemas.py`: the explicit `StructType` of the landing events, checked against the contract's table by a test
+
+## Step 5: Object storage + the dataset replayed as a live source
+
+Goal: the lake in **RustFS** (S3-compatible object storage, like real lakes on S3 / ADLS / GCS) and a small Docker service that **replays** the dataset into the landing zone as if the events were happening now, simulating a source system pushing new records.
+
+Design decisions (revisit when starting each substep):
+- **Object storage from the start.** One bucket per layer: `landing`, `bronze`, `silver`, `gold`.
+- **Only what the producer sends reaches `landing`**; the full source files can also be bulk-loaded into bronze for history (Step 8).
+- **The producer stays small** (a few dozen lines of logic, no Spark): read the source in `event_time` order, shift the timestamps to "now" (optionally faster than real time), write a gzipped JSON Lines batch every N seconds, remember how far it got. The dataset is the data: no generation logic.
+- **Pluggable sink**: S3 (RustFS) now, Kafka in Step 11.
+
+Substeps:
+- [x] **5.1** Make Docker usable from the devcontainer (`docker-outside-of-docker` feature), so compose can be driven from inside it
+- [x] **5.2** `docker-compose.yml` with `rustfs` + a one-shot `storage-init` (aws-cli) creating the buckets. Pinned subnet and free host ports (see "Docker on this machine" in `CLAUDE.md`); data in a named Docker volume. The compose of `D:\bigdata-context-experiments` is a working reference
+- [x] **5.3** Devcontainer ↔ RustFS connectivity (join the compose network or go through `host.docker.internal`); endpoint and credentials in `config.py` via env vars
+- [x] **5.4** Spark ↔ S3 via `s3a://`: `hadoop-aws` + AWS SDK bundle jars **matching the Hadoop version bundled with PySpark 4.2**, `fs.s3a.endpoint`, `fs.s3a.path.style.access=true`, SSL off, in `build_spark()`; smoke test (write + read + list). RustFS is a young project and `s3a` relies on multipart uploads and the S3A committers; SeaweedFS is the fallback if this fails
+- [ ] **5.5** **Replay producer** (`services/producer/` or a module in this package; no Spark): read the source files in `event_time` order, shift the timestamps so the replay starts "now" (`SPEEDUP` setting: 1 = real time), write a gzipped JSON Lines batch to `landing` every `FLUSH_INTERVAL_SECONDS` (one atomic `PutObject` per batch), keep its position (file + line) so a restart continues instead of starting over, stop cleanly on `SIGTERM` / `SIGINT`. Tests with a tiny sample file
+- [ ] **5.6** `Dockerfile` + `producer` service in `docker-compose.yml` (env config, `restart: unless-stopped`, depends on `storage-init`, the source files mounted read-only, a named volume for its position). The command is the console script itself, not `uv run`, so `docker stop`'s SIGTERM reaches it once
+- [ ] **5.7** A few injected data issues on top of the dataset's own (which already has duplicates and nulls), each with a configurable rate: re-sent batches (duplicates), late events (an old `event_time` arriving now), a malformed value now and then (e.g. a price as `"12,50"`). Material for bronze / quality / incremental (Steps 6-8); keep it small
+- [ ] **5.8** Storage guard: a lifecycle rule expiring old objects in the `landing` bucket (a continuous producer fills the disk)
+- [ ] **5.9** Docs: README (how to download, start the stack and the producer) and `CLAUDE.md`
+
+## Step 6: Layered pipeline (medallion) with persisted output
+
+- [ ] **6.1** **bronze** (`jobs/ingest_bronze.py`): read the landing JSON from `s3a://landing/events/` with the explicit schema, `PERMISSIVE` mode keeping corrupt records, keep the raw event line (fields the schema doesn't know yet are not lost; and money must be validated on the raw text, because Spark silently coerces `"12,50"` into `1250.00`, verified on PySpark 4.2: see "Spark guidelines" in `CLAUDE.md`), add `_ingested_at` and `_source_file` (`_metadata.file_path`), write as Parquet partitioned by ingestion date. Note: reading `landing/events/` makes Spark add `date` / `hour` columns from the `date=.../hour=...` folders (partition discovery), even with an explicit schema: they are the **arrival** partition, keep them under clear names (e.g. `_landing_date`, `_landing_hour`)
+- [ ] **6.2** **silver events**: proper types (`event_time` as timestamp, `price` as decimal), dedup (re-sent events by `event_id`; the dataset's own identical rows by a hash of all fields), split `category_code` (`electronics.smartphone`) into category levels, normalize empty brands / categories, hash `user_id` (treat it as personal data)
+- [ ] **6.3** **silver sessions and purchases**: sessions from `user_session` (start, end, duration, events, did it buy), purchases as their own table (the "orders" of this dataset); window functions over each session's events
+- [ ] **6.4** `quality/checks.py`: the rules of the data contract (4.3): unique keys, allowed `event_type` values, `price` >= 0 and a JSON number with at most 2 decimals (checked on the raw line), `event_time` in a sane range, required fields present; unit tests for each check
+- [ ] **6.5** Quarantine: rows that fail checks go to a quarantine table with the failure reason, without failing the job
+- [ ] **6.6** **gold** (`jobs/build_gold.py`): revenue by category / brand / day, top products, month-over-month growth by category, top customers (the current analyses, rebuilt on real data), written as tables instead of `show()`
+- [ ] **6.7** New gold marts:
+  - [ ] conversion funnel view → cart → purchase, by category / brand / day
+  - [ ] cart abandonment (carted, not bought in the session) and `remove_from_cart` rates
+  - [ ] sessions: duration, events per session, conversion per session, hour-of-day / weekday patterns
+  - [ ] price changes over time per product (the same product at different prices)
+- [ ] **6.8** `partitionBy` by date on silver / gold, and `repartition` by the partition column before writing to avoid the small files problem
+- [ ] **6.9** Row count reconciliation between layers (in / out / quarantined), logged per run
+- [ ] **6.10** Retire the flat synthetic dataset now that gold covers its analyses on real data: `jobs/generate_data.py`, `jobs/analyze_sales.py`, `SALES_SCHEMA`, `transforms/sales_analytics.py` and their tests
+
+## Step 7: Table format (Delta Lake or Iceberg)
+
+- [ ] **7.1** Choose Delta Lake or Iceberg and **check compatibility with the PySpark 4.2** in `uv.lock`; add the dependency and the session config
+- [ ] **7.2** Migrate bronze / silver / gold to the chosen format
+- [ ] **7.3** `MERGE` into silver: upsert by event key, so re-sent and re-processed events never duplicate (idempotent loads)
+- [ ] **7.4** Time travel (read a previous version) and schema evolution (a new nullable field from the producer)
+- [ ] **7.5** `OPTIMIZE` / compaction and `VACUUM`
+
+## Step 8: Incremental processing
+
+- [ ] **8.1** Bronze reads the landing zone incrementally with Structured Streaming (file source) + `trigger(availableNow=True)` and a checkpoint: each run only picks new files
+- [ ] **8.2** Silver / gold receive `--date` (or a range) and reprocess only affected partitions
+- [ ] **8.3** **Idempotent** jobs: running the same date twice gives the same result (dynamic partition overwrite or `MERGE`)
+- [ ] **8.4** Late data: events with an old `event_time` update the right partitions (watermark / reprocessing window)
+- [ ] **8.5** Backfill: bulk-load the full source files (~110M rows) into bronze in one batch job, and a command to (re)run silver / gold over a date range. The volume test of the project
+
+## Step 9: Modeling and performance
+
+- [ ] **9.1** Star schema from silver: `fact_events`, `fact_purchases`, `dim_product`, `dim_category`, `dim_user`, `dim_date`
+- [ ] **9.2** SCD type 2 on `dim_product`: the same product shows up with different prices (and sometimes brand / category) over time
+- [ ] **9.3** Broadcast joins with the small dimensions
+- [ ] **9.4** Skew demo with the real skew of the data (the busiest users and products, found in 4.2): plain join vs AQE skew join (`spark.sql.adaptive.skewJoin.enabled`) vs manual salting, compared in the Spark UI
+- [ ] **9.5** `cache()` / `persist()` where a DataFrame is reused across several actions
+- [ ] **9.6** Tune `spark.sql.shuffle.partitions` and AQE configs, measuring before / after; read plans with `explain()`
+- [ ] **9.7** S3A **magic committer** instead of the default rename-based commit: on S3 a "rename" is copy + delete per file, so write time grows with the file count (measured in 5.4: 1 file 5.4s, 4 files 7.7s, 16 files 20.0s for 1000 rows). Needs the `spark-hadoop-cloud` jar matching Spark 4.2 in the image; compare before / after
+
+## Step 10: Infrastructure simulating production
+
+- [ ] **10.1** Spark standalone cluster (1 master + 2 workers) in `docker-compose.yml`, on the same network as RustFS and with the `s3a` jars. The master UI defaults to port `8080`, which another stack on this machine already uses: map it to a free host port (see "Docker on this machine" in `CLAUDE.md`)
+- [ ] **10.2** Package the pipeline as a wheel and run jobs with `spark-submit` against the cluster
+- [ ] **10.3** Event log (`spark.eventLog.enabled`, stored in a bucket) + **History Server**
+- [ ] **10.4** `Makefile` or `justfile` with the common commands (`up`, `download`, `produce`, `bronze`, `silver`, `gold`, `test`, `lint`)
+- [ ] **10.5** Orchestration of bronze → silver → gold (Airflow, Dagster or Prefect)
+
+## Step 11 (extra): Streaming with Kafka
+
+- [ ] **11.1** Redpanda (or Kafka) in `docker-compose.yml`
+- [ ] **11.2** `KafkaSink` in the replay producer (same events, different sink)
+- [ ] **11.3** Structured Streaming from Kafka into bronze, with checkpointing
+- [ ] **11.4** Near-real-time windowed aggregations with watermark (e.g. purchases and revenue per minute per category, live funnel)
+
+---
+
+## Suggestions to improve the project further
+
+Not part of the roadmap: optional extras, considered overkill for now. Pick them up anytime.
+
+- **pre-commit hooks**: run checks automatically before each `git commit` (trailing whitespace, end-of-file, yaml/toml syntax, large files, `ruff check --fix`, `ruff format`). Tip: run ruff as a `repo: local` hook (`uv run --frozen ruff`) so it uses the version pinned in `uv.lock`. The hook must be installed (`pre-commit install`) in the environment where commits are made (host vs devcontainer).
+- **CI with GitHub Actions**: on every push / pull request, run `ruff check` + `ruff format --check` and, once tests exist (Step 3), `pytest`. CI becomes really valuable once there are tests, since it guarantees nothing merges without them passing.

@@ -1,0 +1,97 @@
+# sales-pipeline
+
+A local PySpark pipeline evolved step by step toward production standards: layered lake (medallion), table formats, incremental processing, data quality, object storage and orchestration, all running on a single machine. Its source is a real e-commerce events dataset ([REES46](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store), ~110 million events), replayed into the lake as if it were live.
+
+It is a learning project: each improvement is a small, reviewable commit. The roadmap is in [`TODO.md`](TODO.md).
+
+## Current state
+
+The real dataset comes next (roadmap Step 4). Until then, two Spark jobs in the `sales_pipeline` package run in local mode over a small synthetic dataset:
+
+- `sales_pipeline.jobs.generate_data`: generates synthetic sales orders (flat schema, deliberately skewed customers and some missing values) and writes them as Parquet to `data/sales_parquet/`. Deterministic: the same arguments always produce the same data.
+- `sales_pipeline.jobs.analyze_sales`: reads that Parquet and runs 5 analyses (revenue by city, top products per country, monthly growth per category, cancellations per channel, top customers), printing the results. The analyses are pure functions in `sales_pipeline.transforms.sales_analytics`.
+
+## Setup
+
+PySpark 4.x needs Java 17+, so the project runs inside a **devcontainer** (Python 3.13 + OpenJDK 21 + [uv](https://docs.astral.sh/uv/)):
+
+1. Open the folder in VS Code and choose **Reopen in Container** (after changes to `.devcontainer/`, run **Dev Containers: Rebuild Container**).
+2. The container runs `uv sync --frozen` on creation, installing the exact versions in `uv.lock`.
+3. `docker` and `docker compose` work inside the container: they drive the host's Docker (Docker Desktop must be running).
+
+## Usage
+
+Run from the repo root:
+
+```bash
+uv run python -m sales_pipeline.jobs.generate_data --rows 20000000   # default 20,000,000
+uv run python -m sales_pipeline.jobs.analyze_sales                   # all cores
+SALES_PIPELINE_SPARK_MASTER='local[4]' uv run python -m sales_pipeline.jobs.analyze_sales   # 4 cores
+uv run python -m sales_pipeline.jobs.analyze_sales --keep-ui         # wait for Enter before exiting
+```
+
+Every job has `--help`. While a job runs, the Spark UI is at http://localhost:4040; `--keep-ui` keeps it up after the analyses finish.
+
+## Infrastructure
+
+`docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container.
+
+```bash
+docker compose up -d       # start (from the host or from the devcontainer)
+docker compose ps          # status
+docker compose down        # stop (data is kept in the lake-data volume)
+docker compose down -v     # stop and delete all lake data
+```
+
+| | URL | |
+|---|---|---|
+| S3 API | http://localhost:9100 | from other containers: `http://rustfs:9000` |
+| Console | http://localhost:9101 | user `sales-pipeline`, password `sales-pipeline-secret` (local only; override with `SALES_PIPELINE_LAKE_ACCESS_KEY` / `SALES_PIPELINE_LAKE_SECRET_KEY`, read by both the compose file and the pipeline) |
+
+From the devcontainer the lake is at `http://host.docker.internal:9100`: the devcontainer is not on the compose network, so it reaches RustFS through the port published on the host.
+
+Spark reads and writes the lake through `s3a://` paths (Hadoop's S3 client). The jars it needs are baked into the devcontainer image, so after pulling changes to `.devcontainer/` rebuild the container. To check the whole setup end to end:
+
+```bash
+uv run python -m sales_pipeline.jobs.check_lake    # write, list, read back and delete test data on the lake
+```
+
+## Configuration
+
+Settings come from environment variables (see `src/sales_pipeline/config.py`); the defaults work out of the box in the devcontainer.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SALES_PIPELINE_DATA_DIR` | `data` | root folder of all datasets |
+| `SALES_PIPELINE_DRIVER_MEMORY` | `4g` | Spark driver memory |
+| `SALES_PIPELINE_SPARK_MASTER` | unset | Spark master URL (e.g. `local[4]`); unset = `spark-submit --master`, or `local[*]` with plain `python` |
+| `SALES_PIPELINE_LOG_LEVEL` | `INFO` | level of the pipeline's own logs (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `SALES_PIPELINE_SPARK_LOG_LEVEL` | `WARN` | level of Spark's JVM logs; only `WARN` or quieter (`ERROR`, `OFF`) has an effect |
+| `SALES_PIPELINE_SPARK_JARS` | unset (set by the devcontainer image) | extra jars for Spark, comma-separated, globs allowed (the s3a jars) |
+| `SALES_PIPELINE_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API of the lake; `http://rustfs:9000` from containers on the compose network |
+| `SALES_PIPELINE_LAKE_ACCESS_KEY` | `sales-pipeline` | lake credentials (local RustFS defaults) |
+| `SALES_PIPELINE_LAKE_SECRET_KEY` | `sales-pipeline-secret` | never shown when settings are logged or printed |
+
+## Project layout
+
+```
+src/sales_pipeline/
+  jobs/          entrypoints (generate_data, analyze_sales): arguments, Spark session, reads and writes
+  transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
+  quality/       data quality checks (from Step 6)
+  config.py      settings from environment variables
+  spark.py       SparkSession factory
+  schemas.py     explicit schemas of the datasets
+  logging_setup.py
+tests/           pytest suite (one shared local SparkSession, chispa for DataFrame comparisons)
+data/            local datasets (not versioned)
+```
+
+## Development
+
+```bash
+uv run ruff check .            # lint
+uv run ruff format .           # format
+uv run pytest                  # tests (need Java 17+: run them in the devcontainer)
+uv sync                        # after changing pyproject.toml (code changes need no reinstall)
+```
