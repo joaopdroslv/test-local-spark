@@ -43,6 +43,14 @@ uv run python scripts/download_rees46.py 2019-Oct.csv.gz    # just October (~1.7
 
 Re-running skips files already downloaded; each download is checked against a pinned size and SHA-256.
 
+To see what the data looks like (rows per file and event type, nulls, invalid values, duplicates, prices, skew), profile it with Spark:
+
+```bash
+uv run python -m sales_pipeline.jobs.profile_source
+```
+
+It is a one-off check and a heavy one: ~1.5 h on 16 cores. Under Docker Desktop, reading tens of GB can fill the WSL2 VM's memory and starve Windows; running the job in a container with `--memory=8g` avoids it. The findings are recorded under 4.2 in `TODO.md`.
+
 ## Infrastructure
 
 `docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container.

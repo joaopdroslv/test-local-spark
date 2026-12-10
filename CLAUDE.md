@@ -91,6 +91,9 @@ uv run python -m sales_pipeline.jobs.check_lake    # smoke test: Spark writes/li
 uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
                                                    # REES46 Oct-Dec 2019 (.csv.gz, ~7.6 GB) -> data/source/rees46/
                                                    # skips files already there; size + SHA-256 checked
+uv run python -m sales_pipeline.jobs.profile_source [--input DIR] [--top N]
+                                                   # profile of the source files to stdout (one-off, ~1.5 h,
+                                                   # memory hungry: see "Spark guidelines")
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets
 docker compose down                                # stop (volume lake-data kept; add -v to wipe the lake)
@@ -114,6 +117,12 @@ Tooling notes:
 - Verified gotchas of the JSON reader (PySpark 4.2), relevant for bronze / data quality:
   - it silently **coerces** invalid values into a `decimal` column, even in `FAILFAST`: `"12,50"` → `1250.00`, `12.505` → `12.51`. Only uncoercible values (`"abc"`) become null / raise. Validate money on the raw text.
   - it only parses the fields a query uses (column pruning): selecting some columns never notices a bad value in the others. To validate a whole record, read all of it.
+- Verified while profiling the REES46 source (4.2):
+  - **gzip can't be split**: each `.csv.gz` is read by one task on one core, whatever the cluster size (Oct: 1 partition, 134 s for one parsing pass). Read it once, `repartition()` and `persist()`, or convert it to Parquet, before running many queries.
+  - Spark 4 runs in **ANSI mode** by default: an invalid `cast` / `to_timestamp` raises instead of returning null. To survive bad values use `try_cast` / `try_to_timestamp` (they return null).
+  - CSV with `header` + an explicit schema ignores the header line unless `enforceSchema=False`, which checks its column names. `pathGlobFilter` keeps leftovers (`*.part`) out of a folder read. `_metadata.file_name` gives each row's source file (replaces `input_file_name()`).
+  - `approx_count_distinct` (HyperLogLog) on 7.8M distinct seconds was off by +0.8%: fine for profiling, not for reconciliation.
+  - Memory: the whole profile (177M rows, `local[*]` with 16 cores, 4 GB driver heap) ran in 91 min with two task retries after `OutOfMemoryError` (exact-duplicate `groupBy` over all columns). Under Docker Desktop the WSL2 VM fills with page cache when reading tens of GB and can starve the Windows host: a first run without limits was killed for that; capping the container (`docker run --memory=8g`) fixed it.
 - Lake access (`s3a://`, verified on RustFS in 5.4): all `fs.s3a.*` options are set by `build_spark()` from `Settings` (`s3a_options()`); paths come from `Settings.lake_uri(bucket, ...)`; list / delete files with `sales_pipeline.lake` (Hadoop FileSystem through py4j). Gotchas:
   - `spark.jars` globs are only half supported (classpath yes, `addJar` no: "Jar ... not found"), so `build_spark()` expands them itself (`expand_jars()`).
   - S3 has no folders: deleting the last object under a prefix makes S3A leave an empty directory marker (`prefix/`) for the parent. Temporary data goes directly under the bucket root.
@@ -142,7 +151,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `generate_da
 - Sales input: the `make_sales(*overrides)` fixture builds a `SALES_SCHEMA` DataFrame from partial dicts over `DEFAULT_SALE` (a completed $100 laptop order in New York); each test only writes the fields its case is about.
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each analysis' contract).
 - Tests mirror the package layout: `tests/transforms/test_sales_analytics.py` tests `sales_pipeline/transforms/sales_analytics.py`.
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -168,9 +177,9 @@ _Update this section as steps are completed._
 
 **Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
 
-From Step 4, 4.1 is done (`scripts/download_rees46.py`).
+From Step 4, 4.1 and 4.2 are done (`scripts/download_rees46.py`; `jobs/profile_source.py`, findings under 4.2 in `TODO.md`).
 
-**Next:** the rest of Step 4, the real dataset (REES46): profile with Spark (4.2), data contract + schema (4.3). Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
+**Next:** the data contract + schema of the landing events (4.3), from the 4.2 findings. Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
 
 **Layout:**
 ```
@@ -184,7 +193,8 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                          rees46_dir)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
-  schemas.py             explicit StructTypes: SALES_SCHEMA (the flat synthetic dataset)
+  schemas.py             explicit StructTypes: SALES_SCHEMA (the flat synthetic dataset);
+                         REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text)
   spark.py               build_spark(app_name): SparkSession factory, no hardcoded master; adds the
                          jars (expand_jars) and the s3a options (s3a_options)
   jobs/                  entrypoints, one main() per job, owning all I/O
@@ -192,10 +202,15 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     analyze_sales.py       reads data/sales_parquet/ with SALES_SCHEMA, show()s the 5 analyses, --keep-ui
     check_lake.py          lake smoke test: write 1000 rows to s3a://<bucket>/_lake_check-<id>, list,
                            read back (exceptAll both ways), delete
+    profile_source.py      profile of data/source/rees46/*.csv.gz: reads once, repartition + persist
+                           (DISK_ONLY), then show()s the source_profile tables
   transforms/            pure functions DataFrame -> DataFrame
     sales_analytics.py     the 5 analyses over SALES_SCHEMA: revenue_by_city, top_products_by_country,
                            monthly_revenue_by_category, channel_status_rates, top_customers
                            (+ completed_orders); each takes the raw sales and filters what it needs
+    source_profile.py      profiling of the raw REES46 events: parse_events (try_* casts), file_summary,
+                           time_order, column_profile (nulls / invalid / approx distinct),
+                           duplicate_rows, price_stats, top_values
   quality/               data quality checks (empty until Step 6)
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC) + `make_sales`
@@ -204,6 +219,7 @@ tests/                 pytest suite
   test_spark.py          expand_jars, s3a_options (pure Python)
   transforms/
     test_sales_analytics.py  one or two cases per analysis (filters, ranking, month boundaries, rates)
+    test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
 scripts/               helper scripts outside the package (no Spark)
   download_rees46.py     gets the REES46 monthly .csv.gz files (idempotent, size + SHA-256 pinned)
 data/                  local data root; contents gitignored (`data/*` + `!data/.gitkeep`)
@@ -242,3 +258,4 @@ Append one line per decision (date, what, why).
 - 2026-12-09: **Source: the REES46 e-commerce events dataset** (Oct + Nov 2019, ~110M rows, ~14.7 GB CSV per third-party counts, to be confirmed in 4.1 / 4.2), chosen over NYC Taxi for being e-commerce and already an event stream. Step 4 gets it, profiles it with Spark and writes its data contract; a small producer (Step 5) replays it into `landing` as if happening now. Steps 6–11 planned around it (funnel, sessions, product price SCD2, real skew); the flat synthetic dataset of Step 2 is retired in 6.10.
 - 2026-12-09: Keep supporting code minimal (rule under "How we work"): the producer is a replay of the dataset, a few dozen lines, no generation logic. The project is a single package (no uv workspace) until a second one is really needed.
 - 2026-12-10: REES46 downloaded from the publisher's host (`data.rees46.com`, one `.csv.gz` per month), not Kaggle (needs an account and API token) nor the Hugging Face mirror (a single 14.8 GB uncompressed CSV of Oct + Nov). **Three months, Oct-Dec 2019** (177,493,621 lines, 7.58 GB gzipped, 24.03 GB as CSV, measured): enough to replay for a long time; the other months (to Apr 2020) aren't worth the extra complexity. Files kept gzipped (Spark reads them directly; being non-splittable is a 4.2 lesson). No published checksums: size + SHA-256 measured on 2026-12-10 and pinned in the script.
+- 2026-12-10: Source profiled (4.2) with one Spark job over the raw text (every CSV column a string, `try_*` casts), so it reports invalid values instead of failing or silently nulling them. Read once + `repartition` + `persist(DISK_ONLY)` instead of one pass per question over the gzipped files (one core per file). Kept as a one-off tool (91 min); not optimised further (typed cache, hashed duplicate keys) because the bronze layer replaces the `.csv.gz` reads in Step 6.

@@ -71,7 +71,18 @@ The source files live outside the lake (`data/source/rees46/`, gitignored): they
 
 Substeps:
 - [x] **4.1** Get the dataset: a small download script (`scripts/download_rees46.py`) fetching the Oct, Nov and Dec 2019 files into `data/source/rees46/`, idempotent (skips files already there) and with a size / checksum check. Start with one month if disk or time is short
-- [ ] **4.2** **Profile it with Spark** (`jobs/profile_source.py`): row counts per file and event type, time range and whether the files are sorted by `event_time`, nulls per column (`brand`, `category_code`, `user_session`), exact duplicate rows, price distribution (zeros, outliers), distinct users / products / sessions, skew (top users and products). Findings go into the contract (4.3)
+- [x] **4.2** **Profile it with Spark** (`jobs/profile_source.py`): row counts per file and event type, time range and whether the files are sorted by `event_time`, nulls per column (`brand`, `category_code`, `user_session`), exact duplicate rows, price distribution (zeros, outliers), distinct users / products / sessions, skew (top users and products). Findings go into the contract (4.3)
+
+  Findings (run of 2026-12-10, Oct-Dec 2019):
+  - **177,493,621 rows** = the line counts of 4.1 (no multi-line fields). Every line well formed, header as expected.
+  - **Each file is sorted by `event_time`** (0 out-of-order seconds) and the months don't overlap: the producer can read the files one after the other, no sorting needed. `event_time` always `yyyy-MM-dd HH:mm:ss UTC`, 1-second resolution.
+  - **Event types: only `view` (167.3M), `cart` (7.35M), `purchase` (2.82M)**. `remove_from_cart` never occurs, although the dataset's description lists it.
+  - **Nulls:** `category_code` 23.95%, `brand` 13.21%, `user_session` 33 rows; every other column always set. **Invalid values: none** (ids are integers, prices `\d+\.\d{2}`, sessions UUIDs).
+  - **Exact duplicate rows:** 138,636 rows have copies, 242,858 extra copies in all (0.14%), up to 82 copies of one row.
+  - **Price:** 0.00 to 2,574.07 (the same max for every event type: looks like a cap); median ~170. Zero prices: 313,903 views and 5,945 carts, **no purchase**.
+  - **Distinct (approx.):** 7.85M users, 242.6K products, 37.3M sessions, 1,133 categories, 132 category codes, 4,968 brands.
+  - **Skew:** the top product holds 1.0% of all events, the top 10 ~6.2%; the top user 61,845 events (bot-like), the top session 5,065 events.
+  - **Cost:** 91 min (16 cores, 8 GB container): reading the 3 `.csv.gz` once and caching them 32 min, exact duplicates 30 min (two task retries after `OutOfMemoryError` on the 4 GB driver heap). One-off by design: the bronze layer (Step 6) turns the source into Parquet once.
 - [ ] **4.3** **Data contract** (`docs/data-contract.md`) for the events as the producer will deliver them to `landing` (Step 5): fields, types, nullability, allowed values, what the producer adds (e.g. an `event_id` and the replay timestamps), the landing layout (`s3://landing/events/date=.../hour=.../batch-...jsonl.gz`, by arrival time), delivery guarantees and known data issues (from 4.2). `schemas.py`: the explicit `StructType` of the landing events, checked against the contract's table by a test
 
 ## Step 5: Object storage + the dataset replayed as a live source

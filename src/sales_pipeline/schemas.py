@@ -20,6 +20,24 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
+# REES46 source files (data/source/rees46/*.csv.gz), in the order of their header line
+REES46_COLUMNS = (
+    "event_time",  # "2019-10-01 00:00:04 UTC"
+    "event_type",  # view / cart / remove_from_cart / purchase
+    "product_id",
+    "category_id",
+    "category_code",  # e.g. "electronics.smartphone"
+    "brand",
+    "price",  # "33.20"
+    "user_id",
+    "user_session",  # UUID
+)
+
+# The source files as they are: every column read as text, so profiling (TODO 4.2) checks
+# each value itself instead of letting the reader coerce or null it. The typed schema of
+# the events is the data contract's job (TODO 4.3).
+REES46_CSV_SCHEMA = StructType([StructField(name, StringType()) for name in REES46_COLUMNS])
+
 # Flat sales orders, one row per order, as written by `jobs/generate_data.py`.
 # Retired in TODO 6.10, once gold on the REES46 events covers its analyses.
 SALES_SCHEMA = StructType(
