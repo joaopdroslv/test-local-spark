@@ -6,10 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The real dataset comes next (roadmap Step 4). Until then, two Spark jobs in the `sales_pipeline` package run in local mode over a small synthetic dataset:
-
-- `sales_pipeline.jobs.generate_data`: generates synthetic sales orders (flat schema, deliberately skewed customers and some missing values) and writes them as Parquet to `data/sales_parquet/`. Deterministic: the same arguments always produce the same data.
-- `sales_pipeline.jobs.analyze_sales`: reads that Parquet and runs 5 analyses (revenue by city, top products per country, monthly growth per category, cancellations per channel, top customers), printing the results. The analyses are pure functions in `sales_pipeline.transforms.sales_analytics`.
+The source data is in place (roadmap Step 4): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), and the lake (RustFS) runs in Docker. Next come a simulated ERP database with product costs, the producer replaying the events into the lake, and the bronze / silver / gold pipeline (Steps 5-6).
 
 ## Setup
 
@@ -21,16 +18,14 @@ PySpark 4.x needs Java 17+, so the project runs inside a **devcontainer** (Pytho
 
 ## Usage
 
-Run from the repo root:
+Run from the repo root. Every job is a module of the `sales_pipeline` package and has `--help`:
 
 ```bash
-uv run python -m sales_pipeline.jobs.generate_data --rows 20000000   # default 20,000,000
-uv run python -m sales_pipeline.jobs.analyze_sales                   # all cores
-SALES_PIPELINE_SPARK_MASTER='local[4]' uv run python -m sales_pipeline.jobs.analyze_sales   # 4 cores
-uv run python -m sales_pipeline.jobs.analyze_sales --keep-ui         # wait for Enter before exiting
+uv run python -m sales_pipeline.jobs.<job>                                       # all cores
+SALES_PIPELINE_SPARK_MASTER='local[4]' uv run python -m sales_pipeline.jobs.<job>   # 4 cores
 ```
 
-Every job has `--help`. While a job runs, the Spark UI is at http://localhost:4040; `--keep-ui` keeps it up after the analyses finish.
+While a job runs, the Spark UI is at http://localhost:4040.
 
 ## The dataset
 
@@ -95,7 +90,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 
 ```
 src/sales_pipeline/
-  jobs/          entrypoints (generate_data, analyze_sales): arguments, Spark session, reads and writes
+  jobs/          entrypoints (profile_source, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
   config.py      settings from environment variables

@@ -4,34 +4,13 @@ Starting a SparkSession takes seconds (it boots a JVM), so the whole test run sh
 session (scope="session"). Tests must therefore never change global state on it.
 """
 
-from collections.abc import Callable, Iterator
-from datetime import datetime
-from typing import Any
+from collections.abc import Iterator
 
 import pytest
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import SparkSession
 
 from sales_pipeline.config import Settings
-from sales_pipeline.schemas import SALES_SCHEMA
 from sales_pipeline.spark import build_spark
-
-# A plausible completed order; tests override only the fields their case is about
-DEFAULT_SALE: dict[str, Any] = {
-    "order_ts": datetime(2025, 1, 15, 12, 0),
-    "city": "New York",
-    "state": "NY",
-    "country": "United States",
-    "product": "laptop",
-    "category": "electronics",
-    "channel": "online",
-    "customer_id": 1,
-    "quantity": 1,
-    "unit_price": 100.0,
-    "discount_pct": 0.0,
-    "total_amount": 100.0,
-    "payment_method": "credit_card",
-    "status": "completed",
-}
 
 
 @pytest.fixture(scope="session")
@@ -61,25 +40,3 @@ def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
 
     yield session
     session.stop()
-
-
-@pytest.fixture
-def make_sales(spark: SparkSession) -> Callable[..., DataFrame]:
-    """Build a sales DataFrame (SALES_SCHEMA) from partial rows.
-
-        sales = make_sales({"city": "London", "total_amount": 50.0}, {"status": "cancelled"})
-
-    Every row starts from DEFAULT_SALE and gets a sequential order_id.
-    """
-
-    def _make(*overrides: dict[str, Any]) -> DataFrame:
-        rows = [
-            {**DEFAULT_SALE, "order_id": order_id, **override}
-            for order_id, override in enumerate(overrides, start=1)
-        ]
-        return spark.createDataFrame(
-            [tuple(row[field] for field in SALES_SCHEMA.fieldNames()) for row in rows],
-            SALES_SCHEMA,
-        )
-
-    return _make

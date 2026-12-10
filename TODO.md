@@ -121,7 +121,7 @@ Substeps:
 - [ ] **6.3** **silver sessions and purchases**: sessions from `user_session` (start, end, duration, events, did it buy), purchases as their own table (the "orders" of this dataset); window functions over each session's events
 - [ ] **6.4** `quality/checks.py`: the rules of the data contract (4.3): unique keys, allowed `event_type` values, `price` >= 0 and a JSON number with at most 2 decimals (checked on the raw line), `event_time` in a sane range, required fields present; unit tests for each check
 - [ ] **6.5** Quarantine: rows that fail checks go to a quarantine table with the failure reason, without failing the job
-- [ ] **6.6** **gold** (`jobs/build_gold.py`): revenue by category / brand / day, top products, month-over-month growth by category, top customers (the current analyses, rebuilt on real data), written as tables instead of `show()`
+- [ ] **6.6** **gold** (`jobs/build_gold.py`): revenue by category / brand / day, top products, month-over-month growth by category, top customers (the analyses of the retired synthetic dataset, rebuilt on real data: see `transforms/sales_analytics.py` in the git history, e.g. the month-over-month growth with a window function), written as tables instead of `show()`
 - [ ] **6.7** New gold marts:
   - [ ] conversion funnel view → cart → purchase, by category / brand / day
   - [ ] cart abandonment (carted, not bought in the session) and `remove_from_cart` rates
@@ -130,7 +130,7 @@ Substeps:
   - [ ] **profitability**, enriching purchases with the ERP (4.4 / 6.1b): gross profit per purchase (`price - unit_cost - shipping_cost`, the shipping cost from the bracket of the product's billable weight), margin by department / category / brand / supplier / day, supplier ranking, margin erosion when a product's price drops (its cost stays the same). Two kinds of join: purchases with small tables by key (watch `explain()` pick a broadcast join) and billable weight with the price brackets by range (`BETWEEN`: a non-equi join, planned differently)
 - [ ] **6.8** `partitionBy` by date on silver / gold, and `repartition` by the partition column before writing to avoid the small files problem
 - [ ] **6.9** Row count reconciliation between layers (in / out / quarantined), logged per run
-- [ ] **6.10** Retire the flat synthetic dataset now that gold covers its analyses on real data: `jobs/generate_data.py`, `jobs/analyze_sales.py`, `SALES_SCHEMA`, `transforms/sales_analytics.py` and their tests
+- [x] **6.10** Retire the flat synthetic dataset: `jobs/generate_data.py`, `jobs/analyze_sales.py`, `SALES_SCHEMA`, `transforms/sales_analytics.py` and their tests. Done early (2026-12-10), before gold rebuilt its analyses: they stay in the git history as a reference
 
 ## Step 7: Table format (Delta Lake or Iceberg)
 

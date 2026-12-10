@@ -42,7 +42,7 @@ class Settings:
     data_dir: str
     # In local mode every task runs as a thread inside the driver JVM and shares its heap,
     # so this is effectively the memory of the whole "cluster". Spark's default (1g) is
-    # too little for the wide aggregations over the sales dataset.
+    # too little for wide aggregations over millions of events.
     driver_memory: str
     # None = let Spark decide (spark-submit --master, or local[*] when run with plain python)
     spark_master: str | None
@@ -59,11 +59,6 @@ class Settings:
     lake_access_key: str
     # repr=False: a logged or printed Settings must never show the secret
     lake_secret_key: str = field(repr=False)
-
-    @property
-    def sales_path(self) -> str:
-        """Flat sales orders (Parquet), written by the generator."""
-        return f"{self.data_dir}/sales_parquet"
 
     @property
     def rees46_dir(self) -> str:

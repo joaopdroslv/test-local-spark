@@ -78,10 +78,6 @@ Run from the repo root (data paths are relative to it).
 
 ```bash
 uv sync --frozen                                   # install pinned deps
-uv run python -m sales_pipeline.jobs.generate_data [--rows N] [--rows-per-partition N] [--output PATH]
-                                                   # synthetic sales -> data/sales_parquet/ (default 20M rows)
-uv run python -m sales_pipeline.jobs.analyze_sales [--input PATH] [--keep-ui]
-                                                   # 5 analyses printed to stdout (cores: SALES_PIPELINE_SPARK_MASTER)
 
 uv run ruff check .                                # lint
 uv run ruff format .                               # format
@@ -133,7 +129,7 @@ Tooling notes:
 
 ## Job conventions
 
-Every job in `src/sales_pipeline/jobs/` follows the same shape (see `generate_data.py`, `analyze_sales.py`):
+Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_source.py`, `check_lake.py`):
 - module docstring with the run command; run as `uv run python -m sales_pipeline.jobs.<job>`;
 - `parse_args(argv=None)` with `argparse`, and `main(argv=None)`, so tests can call `main([...])`;
 - `main()` order: `parse_args` → `configure_logging()` → `load_settings()` → `build_spark("<job-name>", settings)` → work inside `try:` … `finally: spark.stop()`;
@@ -141,16 +137,16 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `generate_da
 - where the job runs (master, cores, memory) is never a job argument: it comes from config / spark-submit;
 - business logic goes to `transforms/`; the job only reads, calls transforms, and writes or shows;
 - results the job is meant to produce go to stdout (or storage); progress and timings go to the log;
-- never block on user input by default (`--keep-ui` is opt-in and tolerates a missing stdin).
+- never block on user input by default: jobs run unattended (containers, schedulers). An opt-in pause (e.g. to keep the Spark UI up) must tolerate a missing stdin.
 
 ## Test conventions
 
 - `pytest` + `chispa` (`assert_df_equality` shows which row/column differs). Config in `pyproject.toml` (`--import-mode=importlib`: tests import the installed package).
 - One `spark` fixture for the whole run (`tests/conftest.py`, scope `session`): built with `build_spark()` and **explicit** `Settings` (never the caller's env), `local[1]`, 1 shuffle partition, time zone UTC. Tests must not change global session state.
 - Test transforms with tiny hand-built DataFrames that state the case being tested; declare the expected schema as a DDL string (`"id int, value string"`) so types are exact.
-- Sales input: the `make_sales(*overrides)` fixture builds a `SALES_SCHEMA` DataFrame from partial dicts over `DEFAULT_SALE` (a completed $100 laptop order in New York); each test only writes the fields its case is about.
-- Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each analysis' contract).
-- Tests mirror the package layout: `tests/transforms/test_sales_analytics.py` tests `sales_pipeline/transforms/sales_analytics.py`.
+- Input builders: a fixture builds the input DataFrame from partial dicts over a plausible default row, so each test only writes the fields its case is about (e.g. `make_raw(*overrides)` over `DEFAULT_EVENT` in `tests/transforms/test_source_profile.py`).
+- Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
+- Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`.
 - Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
@@ -175,11 +171,11 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `generate_da
 
 _Update this section as steps are completed._
 
-**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
+**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
 
 From Step 4, 4.1–4.3 are done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`) and its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`).
 
-**Next:** 4.4, the simulated ERP database (SQLite: categories, suppliers, products with cost / weight / dimensions, shipping price brackets) that enriches gold with profit and margins. Then the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
+**Next:** 4.4, the simulated ERP database (SQLite: categories, suppliers, products with cost / weight / dimensions, shipping price brackets) that enriches gold with profit and margins. Then the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Until gold (6.6) there is no analysis job: only `profile_source` and `check_lake` run Spark.
 
 **Layout:**
 ```
@@ -189,39 +185,31 @@ docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data)
                        (buckets landing / bronze / silver / gold); subnet 172.30.215.0/24
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
-                         and credentials (secret excluded from repr); dataset paths (sales_path,
-                         rees46_dir)
+                         and credentials (secret excluded from repr); dataset paths (rees46_dir)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
-  schemas.py             explicit StructTypes: SALES_SCHEMA (the flat synthetic dataset);
-                         REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text);
+  schemas.py             explicit StructTypes: REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text);
                          LANDING_EVENT_SCHEMA (the landing events: docs/data-contract.md in code)
   spark.py               build_spark(app_name): SparkSession factory, no hardcoded master; adds the
                          jars (expand_jars) and the s3a options (s3a_options)
   jobs/                  entrypoints, one main() per job, owning all I/O
-    generate_data.py       synthetic flat sales -> data/sales_parquet/ (build_sales() + check_schema() + main())
-    analyze_sales.py       reads data/sales_parquet/ with SALES_SCHEMA, show()s the 5 analyses, --keep-ui
     check_lake.py          lake smoke test: write 1000 rows to s3a://<bucket>/_lake_check-<id>, list,
                            read back (exceptAll both ways), delete
     profile_source.py      profile of data/source/rees46/*.csv.gz: reads once, repartition + persist
                            (DISK_ONLY), then show()s the source_profile tables
   transforms/            pure functions DataFrame -> DataFrame
-    sales_analytics.py     the 5 analyses over SALES_SCHEMA: revenue_by_city, top_products_by_country,
-                           monthly_revenue_by_category, channel_status_rates, top_customers
-                           (+ completed_orders); each takes the raw sales and filters what it needs
     source_profile.py      profiling of the raw REES46 events: parse_events (try_* casts), file_summary,
                            time_order, column_profile (nulls / invalid / approx distinct),
                            duplicate_rows, price_stats, top_values
   quality/               data quality checks (empty until Step 6)
 tests/                 pytest suite
-  conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC) + `make_sales`
+  conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
   test_spark.py          expand_jars, s3a_options (pure Python)
   test_schemas.py        LANDING_EVENT_SCHEMA == the contract's "Fields" table; the contract's example
                          JSON reads exactly with it
   transforms/
-    test_sales_analytics.py  one or two cases per analysis (filters, ranking, month boundaries, rates)
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
 docs/
   data-contract.md       the landing events: layout, fields (types, nullability, rules), delivery
@@ -229,16 +217,10 @@ docs/
 scripts/               helper scripts outside the package (no Spark)
   download_rees46.py     gets the REES46 monthly .csv.gz files (idempotent, size + SHA-256 pinned)
 data/                  local data root; contents gitignored (`data/*` + `!data/.gitkeep`)
-  sales_parquet/         generated flat sales (the maintainer's copy: ~2.8 GB, 100 files)
   source/rees46/         REES46 source files (2019-{Oct,Nov,Dec}.csv.gz, 7.6 GB, 177.5M lines; 24 GB
                          as CSV): the "source system"
 TODO.md                roadmap
 ```
-
-**Current sales schema** (flat, one row per order, written by `jobs/generate_data.py`; deterministic: fixed seeds per column, so the same `--rows` / `--rows-per-partition` give identical data — verified identical to the pre-refactor script):
-`order_id`, `order_ts`, `city`, `state`, `country`, `product`, `category`, `channel`, `customer_id` (nullable: anonymous store purchases), `quantity`, `unit_price`, `discount_pct`, `total_amount`, `payment_method` (~2% null), `status` (completed / cancelled / returned).
-`customer_id` is deliberately skewed (a few customers place most orders).
-Declared as `SALES_SCHEMA` in `src/sales_pipeline/schemas.py`. Its nullability is the business contract: only `customer_id` and `payment_method` may be null. The Parquet files mark `order_ts`, `quantity`, `unit_price` and `total_amount` as nullable too, but only because Spark infers nullability through casts; they are never null. Timestamps are written as legacy `INT96` (Spark's default `spark.sql.parquet.outputTimestampType`).
 
 **Formatting / lint:** `ruff` (dev dependency).
 
@@ -267,3 +249,4 @@ Append one line per decision (date, what, why).
 - 2026-12-10: Source profiled (4.2) with one Spark job over the raw text (every CSV column a string, `try_*` casts), so it reports invalid values instead of failing or silently nulling them. Read once + `repartition` + `persist(DISK_ONLY)` instead of one pass per question over the gzipped files (one core per file). Kept as a one-off tool (91 min); not optimised further (typed cache, hashed duplicate keys) because the bronze layer replaces the `.csv.gz` reads in Step 6.
 - 2026-12-10: Data contract v1 of the landing events (`docs/data-contract.md`), from the 4.2 findings. `event_id` = `<source month>:<line>` (readable, traceable to the source row, stable when re-sent); `event_time` shifted into the replay plus `sent_at` per batch; `price` a JSON number with at most 2 decimals (validated on the raw line in bronze, because the JSON reader coerces); landing partitioned by arrival time; at-least-once delivery, dedup by `event_id`. The source's own exact duplicates get distinct `event_id`s, so silver also dedups by content. `remove_from_cart` stays an allowed value (documented by the source) though never observed. A test keeps the contract's table and `LANDING_EVENT_SCHEMA` equal.
 - 2026-12-10: Costs come from a **second source**, a simulated ERP (SQLite: categories, suppliers, products with cost / weight / dimensions, the carrier's shipping price brackets; TODO 4.4), not from new fields in the events: in a real company the clickstream never carries costs. Shipping is per product, from its billable weight (max of real and volumetric weight) and the carrier's brackets, not a flat rate per category. Built by a deterministic Spark job (hashes, no saved random state), ingested to bronze by JDBC (6.1b, pull-based, daily snapshots) and joined in gold (profitability mart, 6.7). SQLite instead of Postgres: a file, no extra container. Updates over time (incremental JDBC, SCD2 on costs) stay a suggestion.
+- 2026-12-10: The synthetic flat sales dataset (`generate_data`, `analyze_sales`, `transforms/sales_analytics.py`, `SALES_SCHEMA`, `make_sales`, `Settings.sales_path`) retired now, ahead of 6.10, instead of after gold rebuilds its analyses: it no longer matched the project's data, and the git history keeps it as a reference. Accepted cost: no analysis job until 6.6.

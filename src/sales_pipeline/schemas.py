@@ -12,8 +12,6 @@ so it is enforced by the data quality checks instead (Step 6).
 
 from pyspark.sql.types import (
     DecimalType,
-    DoubleType,
-    IntegerType,
     LongType,
     StringType,
     StructField,
@@ -54,31 +52,5 @@ LANDING_EVENT_SCHEMA = StructType(
         StructField("user_id", LongType(), nullable=False),
         StructField("user_session", StringType(), nullable=True),
         StructField("sent_at", TimestampType(), nullable=False),  # when the batch was written
-    ]
-)
-
-# Flat sales orders, one row per order, as written by `jobs/generate_data.py`.
-# Retired in TODO 6.10, once gold on the REES46 events covers its analyses.
-SALES_SCHEMA = StructType(
-    [
-        StructField("order_id", LongType(), nullable=False),
-        StructField("order_ts", TimestampType(), nullable=False),
-        # Location of the order
-        StructField("city", StringType(), nullable=False),
-        StructField("state", StringType(), nullable=False),
-        StructField("country", StringType(), nullable=False),
-        # What was sold
-        StructField("product", StringType(), nullable=False),
-        StructField("category", StringType(), nullable=False),
-        StructField("channel", StringType(), nullable=False),  # online / store / marketplace
-        # Null for anonymous walk-in store purchases
-        StructField("customer_id", LongType(), nullable=True),
-        StructField("quantity", IntegerType(), nullable=False),
-        StructField("unit_price", DoubleType(), nullable=False),
-        StructField("discount_pct", DoubleType(), nullable=False),  # 0.0 to 0.25
-        StructField("total_amount", DoubleType(), nullable=False),
-        # ~2% of orders are missing it
-        StructField("payment_method", StringType(), nullable=True),
-        StructField("status", StringType(), nullable=False),  # completed / cancelled / returned
     ]
 )
