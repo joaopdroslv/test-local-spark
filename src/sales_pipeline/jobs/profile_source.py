@@ -17,7 +17,7 @@ from pyspark.sql import functions as F
 
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
-from sales_pipeline.schemas import REES46_CSV_SCHEMA
+from sales_pipeline.sources import read_rees46
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.source_profile import (
     column_profile,
@@ -50,22 +50,10 @@ def main(argv: list[str] | None = None) -> None:
 
     spark = build_spark("profile-source", settings)
     try:
-        raw = (
-            spark.read.schema(REES46_CSV_SCHEMA)
-            .option("header", True)
-            # Check the header line against the schema's column names (by default, with
-            # an explicit schema, Spark just skips the header without looking at it)
-            .option("enforceSchema", False)
-            # Every column is text, so the only possible parse error is a malformed line
-            # (wrong number of fields, broken quotes): fail instead of nulling it silently
-            .option("mode", "FAILFAST")
-            # Only finished downloads: never a leftover <file>.part
-            .option("pathGlobFilter", "*.csv.gz")
-            .csv(source)
-            # _metadata: hidden column of file sources (the file each row came from)
-            .withColumn("file", F.col("_metadata.file_name"))
+        raw = read_rees46(spark, source).withColumn(
             # Increasing in file order: each .csv.gz is read start to end by one task
-            .withColumn("row_id", F.monotonically_increasing_id())
+            "row_id",
+            F.monotonically_increasing_id(),
         )
         logger.info("Reading %s: %s partitions", source, raw.rdd.getNumPartitions())
 

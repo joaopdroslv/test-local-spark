@@ -46,6 +46,12 @@ uv run python -m sales_pipeline.jobs.profile_source
 
 It is a one-off check and a heavy one: ~1.5 h on 16 cores. Under Docker Desktop, reading tens of GB can fill the WSL2 VM's memory and starve Windows; running the job in a container with `--memory=8g` avoids it. The findings are recorded under 4.2 in `TODO.md`, and shaped into the [data contract](docs/data-contract.md) of the events the pipeline receives.
 
+The events carry no costs, so a second source simulates the company's ERP: a SQLite database (`data/source/erp/erp.db`) with categories, suppliers, products (unit cost, weight, package dimensions) and the carrier's shipping prices, derived deterministically from the products seen in the events. Build it once after the download (it needs the SQLite JDBC driver baked into the devcontainer image: rebuild the container if it predates it):
+
+```bash
+uv run python -m sales_pipeline.jobs.build_erp
+```
+
 ## Infrastructure
 
 `docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container.
@@ -90,7 +96,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 
 ```
 src/sales_pipeline/
-  jobs/          entrypoints (profile_source, check_lake): arguments, Spark session, reads and writes
+  jobs/          entrypoints (profile_source, build_erp, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
   config.py      settings from environment variables
@@ -99,7 +105,7 @@ src/sales_pipeline/
   logging_setup.py
 scripts/         helper scripts outside the pipeline (dataset download)
 tests/           pytest suite (one shared local SparkSession, chispa for DataFrame comparisons)
-docs/            data-contract.md: the events as they arrive in the lake's landing zone
+docs/            data-contract.md: the events as they arrive in the lake's landing zone, and the ERP's tables
 data/            local datasets (not versioned)
 ```
 

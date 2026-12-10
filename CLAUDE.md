@@ -36,6 +36,7 @@ In the **same commit** that completes a substep:
 - Docker inside the devcontainer (TODO 5.1): feature `docker-outside-of-docker` (`moby: false`, the base image is Debian 13 trixie). The `docker` / `docker compose` CLIs talk to the **host** daemon through the mounted socket, so containers started from the devcontainer are siblings on the host, not nested, and everything under "Docker on this machine" applies to them too. Bind mounts in compose files must use host paths: `${LOCAL_WORKSPACE_FOLDER}` (set in `remoteEnv`), not `/workspaces/...`; prefer named volumes. Verified in the real devcontainer: Docker client/server 29.10.1, Compose v5.8.1, same daemon as the host, full test suite passing. `.devcontainer/devcontainer-lock.json` (written by VS Code on rebuild) pins the exact feature version by digest: commit it, like `uv.lock`.
 - Dependencies are managed with `uv` only (`uv add`, `uv add --dev`, `uv sync --frozen`); never `pip install`. `uv.lock` is committed.
 - **s3a jars are baked into the devcontainer image** (TODO 5.4), in `/opt/spark/extra-jars/`: `hadoop-aws` 3.5.0 (must equal the Hadoop bundled with PySpark 4.2: `hadoop-client-api-3.5.0.jar`), AWS SDK `bundle` 2.35.4 (~650 MB) and `analyticsaccelerator-s3` 1.3.1, the versions hadoop-aws 3.5.0's POM declares. Downloaded at build time with SHA-1 verification; the image sets `SALES_PIPELINE_SPARK_JARS=/opt/spark/extra-jars/*.jar`. When PySpark is upgraded, check its Hadoop version and update the three `ARG`s together. Not `spark.jars.packages`: a job must not need internet (or 650 MB) to start.
+- **SQLite JDBC driver baked in too** (TODO 4.4): `sqlite-jdbc` 3.54.1.0 in the same folder, in its own image layer (changing it doesn't download the s3a jars again), so the `*.jar` glob picks it up. It has no required dependencies. After a change to `.devcontainer/Dockerfile`, rebuild the devcontainer (and `docker build -t sales-pipeline-dev:local .devcontainer` for host-side checks).
 
 ### Checking inside the maintainer's running devcontainer
 
@@ -90,6 +91,9 @@ uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
 uv run python -m sales_pipeline.jobs.profile_source [--input DIR] [--top N]
                                                    # profile of the source files to stdout (one-off, ~1.5 h,
                                                    # memory hungry: see "Spark guidelines")
+uv run python -m sales_pipeline.jobs.build_erp [--input DIR] [--output FILE]
+                                                   # simulated ERP from the source -> data/source/erp/erp.db
+                                                   # (SQLite; deterministic; one pass over the .csv.gz)
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets
 docker compose down                                # stop (volume lake-data kept; add -v to wipe the lake)
@@ -119,6 +123,11 @@ Tooling notes:
   - CSV with `header` + an explicit schema ignores the header line unless `enforceSchema=False`, which checks its column names. `pathGlobFilter` keeps leftovers (`*.part`) out of a folder read. `_metadata.file_name` gives each row's source file (replaces `input_file_name()`).
   - `approx_count_distinct` (HyperLogLog) on 7.8M distinct seconds was off by +0.8%: fine for profiling, not for reconciliation.
   - Memory: the whole profile (177M rows, `local[*]` with 16 cores, 4 GB driver heap) ran in 91 min with two task retries after `OutOfMemoryError` (exact-duplicate `groupBy` over all columns). Under Docker Desktop the WSL2 VM fills with page cache when reading tens of GB and can starve the Windows host: a first run without limits was killed for that; capping the container (`docker run --memory=8g`) fixed it.
+- JDBC with SQLite (verified in 4.4, sqlite-jdbc 3.54.1.0):
+  - Spark 4's JDBC writer can't create SQLite tables: it checks whether the table exists by querying it and only accepts the failure as "not found" when the driver reports a standard SQLSTATE, which sqlite-jdbc doesn't, so it re-raises `no such table`. Create the schema with SQL first (`sales_pipeline.erp.create_database`), then write with `mode("append")`.
+  - Types: a column declared `INTEGER` is read as a 32-bit `int` (declare `BIGINT` for ids that may not fit); `NUMERIC(10,2)` is stored as a float but read as `decimal(10,2)` (exact for 2-decimal values); write timestamps as text.
+  - `coalesce(1)` before writing: SQLite takes a single writer. 250K rows wrote in ~6 s, on the Windows bind mount too.
+  - Foreign keys are only enforced on connections that enable them (Spark's don't): check with `PRAGMA foreign_key_check` after loading.
 - Lake access (`s3a://`, verified on RustFS in 5.4): all `fs.s3a.*` options are set by `build_spark()` from `Settings` (`s3a_options()`); paths come from `Settings.lake_uri(bucket, ...)`; list / delete files with `sales_pipeline.lake` (Hadoop FileSystem through py4j). Gotchas:
   - `spark.jars` globs are only half supported (classpath yes, `addJar` no: "Jar ... not found"), so `build_spark()` expands them itself (`expand_jars()`).
   - S3 has no folders: deleting the last object under a prefix makes S3A leave an empty directory marker (`prefix/`) for the parent. Temporary data goes directly under the bucket root.
@@ -147,7 +156,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 - Input builders: a fixture builds the input DataFrame from partial dicts over a plausible default row, so each test only writes the fields its case is about (e.g. `make_raw(*overrides)` over `DEFAULT_EVENT` in `tests/transforms/test_source_profile.py`).
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`.
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -173,9 +182,9 @@ _Update this section as steps are completed._
 
 **Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
 
-From Step 4, 4.1–4.3 are done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`) and its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`).
+Step 4 is done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`jobs/build_erp.py` -> `data/source/erp/erp.db`, second part of the contract).
 
-**Next:** 4.4, the simulated ERP database (SQLite: categories, suppliers, products with cost / weight / dimensions, shipping price brackets) that enriches gold with profit and margins. Then the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Until gold (6.6) there is no analysis job: only `profile_source` and `check_lake` run Spark.
+**Next:** the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Until gold (6.6) there is no analysis job: `profile_source`, `build_erp` and `check_lake` are the Spark jobs.
 
 **Layout:**
 ```
@@ -185,9 +194,13 @@ docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data)
                        (buckets landing / bronze / silver / gold); subnet 172.30.215.0/24
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
-                         and credentials (secret excluded from repr); dataset paths (rees46_dir)
+                         and credentials (secret excluded from repr); dataset paths (rees46_dir,
+                         erp_db_path)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
+  erp.py                 the ERP's own schema (SCHEMA_SQL, TABLES), create_database(),
+                         foreign_key_violations(), jdbc_url() + JDBC_PROPERTIES (sqlite3, no Spark)
+  sources.py             read_rees46(): the source .csv.gz files as text + `file` (shared by the jobs)
   schemas.py             explicit StructTypes: REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text);
                          LANDING_EVENT_SCHEMA (the landing events: docs/data-contract.md in code)
   spark.py               build_spark(app_name): SparkSession factory, no hardcoded master; adds the
@@ -197,28 +210,38 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            read back (exceptAll both ways), delete
     profile_source.py      profile of data/source/rees46/*.csv.gz: reads once, repartition + persist
                            (DISK_ONLY), then show()s the source_profile tables
+    build_erp.py           ERP from the source: product catalog (cached; first category seen, most
+                           frequent brand, highest price) -> 4 tables -> SQLite via JDBC
+                           (schema first, then append), FK check, read back, summary per department
   transforms/            pure functions DataFrame -> DataFrame
     source_profile.py      profiling of the raw REES46 events: parse_events (try_* casts), file_summary,
                            time_order, column_profile (nulls / invalid / approx distinct),
                            duplicate_rows, price_stats, top_values
+    erp.py                 the ERP's tables: product_catalog, categories (most specific of
+                           CATEGORY_RULES, a non-equi join), suppliers, products (hash draws), shipping_rates
   quality/               data quality checks (empty until Step 6)
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
   test_spark.py          expand_jars, s3a_options (pure Python)
+  test_erp.py            ERP schema creation and FK check (pure Python, sqlite3)
   test_schemas.py        LANDING_EVENT_SCHEMA == the contract's "Fields" table; the contract's example
                          JSON reads exactly with it
   transforms/
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
+    test_erp.py              rules, catalog, categories, products (ranges, supplier, determinism), suppliers,
+                             shipping brackets
 docs/
   data-contract.md       the landing events: layout, fields (types, nullability, rules), delivery
-                         guarantees, known data issues. Change it together with LANDING_EVENT_SCHEMA
+                         guarantees, known data issues. Change it together with LANDING_EVENT_SCHEMA.
+                         Second part: the ERP database's tables
 scripts/               helper scripts outside the package (no Spark)
   download_rees46.py     gets the REES46 monthly .csv.gz files (idempotent, size + SHA-256 pinned)
 data/                  local data root; contents gitignored (`data/*` + `!data/.gitkeep`)
   source/rees46/         REES46 source files (2019-{Oct,Nov,Dec}.csv.gz, 7.6 GB, 177.5M lines; 24 GB
                          as CSV): the "source system"
+  source/erp/erp.db      the simulated ERP (SQLite, built by build_erp): another source system
 TODO.md                roadmap
 ```
 
@@ -250,3 +273,5 @@ Append one line per decision (date, what, why).
 - 2026-12-10: Data contract v1 of the landing events (`docs/data-contract.md`), from the 4.2 findings. `event_id` = `<source month>:<line>` (readable, traceable to the source row, stable when re-sent); `event_time` shifted into the replay plus `sent_at` per batch; `price` a JSON number with at most 2 decimals (validated on the raw line in bronze, because the JSON reader coerces); landing partitioned by arrival time; at-least-once delivery, dedup by `event_id`. The source's own exact duplicates get distinct `event_id`s, so silver also dedups by content. `remove_from_cart` stays an allowed value (documented by the source) though never observed. A test keeps the contract's table and `LANDING_EVENT_SCHEMA` equal.
 - 2026-12-10: Costs come from a **second source**, a simulated ERP (SQLite: categories, suppliers, products with cost / weight / dimensions, the carrier's shipping price brackets; TODO 4.4), not from new fields in the events: in a real company the clickstream never carries costs. Shipping is per product, from its billable weight (max of real and volumetric weight) and the carrier's brackets, not a flat rate per category. Built by a deterministic Spark job (hashes, no saved random state), ingested to bronze by JDBC (6.1b, pull-based, daily snapshots) and joined in gold (profitability mart, 6.7). SQLite instead of Postgres: a file, no extra container. Updates over time (incremental JDBC, SCD2 on costs) stay a suggestion.
 - 2026-12-10: The synthetic flat sales dataset (`generate_data`, `analyze_sales`, `transforms/sales_analytics.py`, `SALES_SCHEMA`, `make_sales`, `Settings.sales_path`) retired now, ahead of 6.10, instead of after gold rebuilds its analyses: it no longer matched the project's data, and the git history keeps it as a reference. Accepted cost: no analysis job until 6.6.
+- 2026-12-10: Orchestration (10.5) with **APScheduler** in a `scheduler` service of the compose, not Airflow / Dagster / Prefect: same cadence-based runs (ERP snapshot daily, bronze every few minutes, silver / gold hourly) without a whole extra stack. Each run is a separate process. The ERP is pulled daily as a snapshot even though our simulated ERP never changes: in a real company prices, costs and carrier rates do.
+- 2026-12-10: ERP built (4.4): 239,718 products, 1,141 categories, 50 suppliers, 6 shipping brackets, in ~8 min (one pass over the .csv.gz); two builds compared row by row: identical. A product's category is the **first** one it was seen with, not the most frequent: December reclassifies 60% of the products seen before, often absurdly (found because a phone came out weighing 83 kg as a "refrigerator"), so the ERP is the master data for product categories (6.2). Weights to the gram, so products of a narrow range still differ. List price = highest price seen; 2,636 products only ever seen at price 0 get cost 0. The ERP schema is created with SQL by the ERP itself (Spark can't create SQLite tables, see "Spark guidelines").

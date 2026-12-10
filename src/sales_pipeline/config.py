@@ -65,6 +65,11 @@ class Settings:
         """REES46 source files (monthly .csv.gz): the source system, outside the lake."""
         return f"{self.data_dir}/source/rees46"
 
+    @property
+    def erp_db_path(self) -> str:
+        """The simulated ERP database (SQLite file): another source system."""
+        return f"{self.data_dir}/source/erp/erp.db"
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])

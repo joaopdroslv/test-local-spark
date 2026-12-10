@@ -21,6 +21,7 @@ def test_defaults_work_in_the_devcontainer(clean_env):
 
     assert settings.data_dir == "data"
     assert settings.rees46_dir == "data/source/rees46"
+    assert settings.erp_db_path == "data/source/erp/erp.db"
     assert settings.spark_master is None
     assert settings.spark_jars == ""  # the devcontainer image sets it; nothing by default
     assert settings.lake_endpoint == "http://host.docker.internal:9100"

@@ -71,6 +71,12 @@ From the source (profile of TODO 4.2, Oct-Dec 2019, 177,493,621 rows):
 - **Zero prices:** 313,903 views and 5,945 carts have `price` 0.00; purchases never do.
   The maximum is 2,574.07 for every event type (looks like a cap in the source).
 - **`remove_from_cart` never occurs,** although the dataset's description lists it.
+- **December reclassifies the products** (found in TODO 4.4): of the 172,388 products seen both
+  before and in December, 103,974 (60%) get another `category_id` / `category_code` in December,
+  while October and November agree on every product. Many changes are absurd (headphones become
+  `sport.bicycle`, a 125.87 phone `appliances.kitchen.refrigerators`), others give a code to products
+  that had none. Don't trust the events' category for December: the ERP's `products.category_id`
+  (the first category seen) is the product's category for analyses.
 - **Bot-like activity and skew:** the top user has 61,845 events, the top session 5,065; the
   top product is in 1.0% of all events.
 
@@ -86,3 +92,72 @@ Injected on purpose by the producer (TODO 5.7), each at a configurable rate:
 Adding a nullable field is a compatible change (a new minor version of this document).
 Anything else (renaming, removing, changing a type or a rule) is a new major version, written
 under a new prefix (`events-v2/`) so old and new events never mix.
+
+---
+
+# Data contract: ERP database
+
+**Version 1** · producer: `jobs/build_erp.py` (TODO 4.4) · consumer: the ERP ingestion (TODO 6.1b)
+
+The simulated ERP: what the events never carry (costs, suppliers, weights, the carrier's
+prices). A SQLite file, `data/source/erp/erp.db`, read through JDBC (driver `sqlite-jdbc`,
+URL `jdbc:sqlite:<path>`). Its schema (`SCHEMA_SQL` in `src/sales_pipeline/erp.py`) is the
+source of truth for types and keys; this section explains it.
+
+## Tables
+
+`categories`: one row per `category_id` products are first seen with (1,141).
+
+| Column | SQLite type | Null | Meaning |
+|---|---|---|---|
+| `category_id` | `BIGINT` PK | no | the events' `category_id` |
+| `category_code` | `TEXT` | yes | the events' code (`electronics.smartphone`), null for ~1/4 of the events |
+| `department` | `TEXT` | no | the code's top level, `unknown` without a code |
+| `margin_min`, `margin_max` | `REAL` | no | target gross margin range of its products (fractions: 0.08 = 8%) |
+| `weight_min_kg`, `weight_max_kg` | `REAL` | no | typical weight range of its products |
+| `density_kg_per_l` | `REAL` | no | packed density: low means big light boxes (TVs, pillows, sofas) |
+
+`suppliers`: 50 rows.
+
+| Column | SQLite type | Null | Meaning |
+|---|---|---|---|
+| `supplier_id` | `INTEGER` PK | no | 1 to 50 |
+| `name` | `TEXT` unique | no | |
+| `country` | `TEXT` | no | |
+
+`products`: one row per `product_id` seen in the events (239,718).
+
+| Column | SQLite type | Null | Meaning |
+|---|---|---|---|
+| `product_id` | `BIGINT` PK | no | the events' `product_id` |
+| `category_id` | `BIGINT` FK | no | the first category it was seen with in the events (December's reclassification, below, ignored for products seen before) |
+| `brand` | `TEXT` | yes | its most frequent brand in the events |
+| `supplier_id` | `INTEGER` FK | no | one brand, one supplier |
+| `unit_cost` | `NUMERIC(10,2)` | no | what the store pays per unit: `list price x (1 - margin)`, the list price being the highest price seen in the events. 0 when the product was only ever seen at price 0 |
+| `weight_kg` | `REAL` | no | inside its category's range, to the gram |
+| `length_cm`, `width_cm`, `height_cm` | `REAL` | no | the package, `length >= width` |
+| `updated_at` | `TEXT` | no | `yyyy-MM-dd HH:mm:ss`; `2019-09-30 00:00:00` for every row (the ERP never changes yet) |
+
+`shipping_rates`: the carrier's price per shipment, by billable weight bracket `[min_kg, max_kg)`.
+
+| Column | SQLite type | Null | Meaning |
+|---|---|---|---|
+| `min_kg` | `REAL` PK | no | inclusive; the brackets are contiguous from 0 |
+| `max_kg` | `REAL` | no | exclusive |
+| `cost` | `NUMERIC(10,2)` | no | |
+
+**Billable weight** = `max(weight_kg, length_cm x width_cm x height_cm / 5000)`: carriers charge
+a big light box by its volume. The shipping cost of a unit is the `cost` of the bracket its
+billable weight falls in.
+
+## Guarantees and gotchas
+
+- **Deterministic:** rebuilding from the same source files gives the same rows (values are
+  drawn from hashes of the keys, see `transforms/erp.py`).
+- **Foreign keys are declared but not enforced** by SQLite unless a connection enables them
+  (Spark's don't): the build checks them with `PRAGMA foreign_key_check`.
+- **Types through JDBC:** `INTEGER` reaches Spark as a 32-bit `int` (so ids that may exceed it
+  are `BIGINT`); `NUMERIC(10,2)` is stored by SQLite as a float but read by Spark as
+  `decimal(10,2)`; `updated_at` is text (parse it on read).
+- **Static for now:** the ERP never changes after it is built. Updates over time are a
+  suggestion in `TODO.md` (incremental ingestion by `updated_at`, SCD2 on costs).

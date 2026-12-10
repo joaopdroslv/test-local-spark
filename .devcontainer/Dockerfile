@@ -31,5 +31,15 @@ RUN set -e; \
         # integrity check against the checksum Maven Central publishes next to each jar
         echo "$(curl -fsSL "$maven/$path.sha1")  $jar" | sha1sum -c -; \
     done
+# JDBC driver of SQLite, the simulated ERP database (TODO 4.4). Its own layer, so changing it
+# doesn't download the s3a jars again. No required dependencies (slf4j is optional and Spark
+# ships it).
+ARG SQLITE_JDBC_VERSION=3.54.1.0
+RUN set -e; \
+    cd /opt/spark/extra-jars; \
+    path="org/xerial/sqlite-jdbc/${SQLITE_JDBC_VERSION}/sqlite-jdbc-${SQLITE_JDBC_VERSION}.jar"; \
+    curl -fsSL "https://repo1.maven.org/maven2/$path" -o "$(basename "$path")"; \
+    echo "$(curl -fsSL "https://repo1.maven.org/maven2/$path.sha1")  $(basename "$path")" \
+        | sha1sum -c -
 # Read by sales_pipeline.config (spark.jars accepts globs)
 ENV SALES_PIPELINE_SPARK_JARS=/opt/spark/extra-jars/*.jar
