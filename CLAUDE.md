@@ -2,7 +2,7 @@
 
 ## Project
 
-A learning project: a local PySpark pipeline evolved **step by step** toward production standards (a simulated big data context), over a real e-commerce events dataset (REES46, Oct-Dec 2019, ~177M events; TODO Step 4) replayed into an S3-compatible lake as if it were live.
+A learning project: a local PySpark pipeline evolved **step by step** toward production standards (a simulated big data context), over a real e-commerce events dataset (REES46, Oct-Dec 2019, ~177M events; TODO Step 4) replayed into an S3-compatible lake as if it were live, enriched with costs from a small simulated ERP database (SQLite).
 The roadmap lives in [`TODO.md`](TODO.md).
 
 ## How we work
@@ -177,9 +177,9 @@ _Update this section as steps are completed._
 
 **Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
 
-Step 4 is done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`) and its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`).
+From Step 4, 4.1–4.3 are done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`) and its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`).
 
-**Next:** the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
+**Next:** 4.4, the simulated ERP database (SQLite: categories, suppliers, products with cost / weight / dimensions, shipping price brackets) that enriches gold with profit and margins. Then the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
 
 **Layout:**
 ```
@@ -266,3 +266,4 @@ Append one line per decision (date, what, why).
 - 2026-12-10: REES46 downloaded from the publisher's host (`data.rees46.com`, one `.csv.gz` per month), not Kaggle (needs an account and API token) nor the Hugging Face mirror (a single 14.8 GB uncompressed CSV of Oct + Nov). **Three months, Oct-Dec 2019** (177,493,621 lines, 7.58 GB gzipped, 24.03 GB as CSV, measured): enough to replay for a long time; the other months (to Apr 2020) aren't worth the extra complexity. Files kept gzipped (Spark reads them directly; being non-splittable is a 4.2 lesson). No published checksums: size + SHA-256 measured on 2026-12-10 and pinned in the script.
 - 2026-12-10: Source profiled (4.2) with one Spark job over the raw text (every CSV column a string, `try_*` casts), so it reports invalid values instead of failing or silently nulling them. Read once + `repartition` + `persist(DISK_ONLY)` instead of one pass per question over the gzipped files (one core per file). Kept as a one-off tool (91 min); not optimised further (typed cache, hashed duplicate keys) because the bronze layer replaces the `.csv.gz` reads in Step 6.
 - 2026-12-10: Data contract v1 of the landing events (`docs/data-contract.md`), from the 4.2 findings. `event_id` = `<source month>:<line>` (readable, traceable to the source row, stable when re-sent); `event_time` shifted into the replay plus `sent_at` per batch; `price` a JSON number with at most 2 decimals (validated on the raw line in bronze, because the JSON reader coerces); landing partitioned by arrival time; at-least-once delivery, dedup by `event_id`. The source's own exact duplicates get distinct `event_id`s, so silver also dedups by content. `remove_from_cart` stays an allowed value (documented by the source) though never observed. A test keeps the contract's table and `LANDING_EVENT_SCHEMA` equal.
+- 2026-12-10: Costs come from a **second source**, a simulated ERP (SQLite: categories, suppliers, products with cost / weight / dimensions, the carrier's shipping price brackets; TODO 4.4), not from new fields in the events: in a real company the clickstream never carries costs. Shipping is per product, from its billable weight (max of real and volumetric weight) and the carrier's brackets, not a flat rate per category. Built by a deterministic Spark job (hashes, no saved random state), ingested to bronze by JDBC (6.1b, pull-based, daily snapshots) and joined in gold (profitability mart, 6.7). SQLite instead of Postgres: a file, no extra container. Updates over time (incremental JDBC, SCD2 on costs) stay a suggestion.

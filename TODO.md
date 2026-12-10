@@ -54,7 +54,7 @@ data/               # all generated/landed data (gitignored)
 
 ## Step 4: A real, big dataset
 
-Goal: replace the small synthetic flat dataset with a **real, big public dataset**, understood (profiled) and described (data contract) before any pipeline is built on it.
+Goal: replace the small synthetic flat dataset with a **real, big public dataset**, understood (profiled) and described (data contract) before any pipeline is built on it; plus a small simulated ERP database (4.4) with the costs the events don't carry, to enrich gold.
 
 **The dataset: REES46 "eCommerce behavior data from multi category store"** (Open CDP project; [Kaggle](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store); the publisher also hosts one `.csv.gz` per month at `https://data.rees46.com/datasets/marketplace/`, which is what 4.1 downloads). Events of a large online store: `event_time`, `event_type` (`view`, `cart`, `remove_from_cart`, `purchase`), `product_id`, `category_id`, `category_code`, `brand`, `price`, `user_id`, `user_session`. We use **Oct-Dec 2019**, measured in 4.1 (data lines, header excluded; 4.2 confirms them as rows):
 
@@ -84,6 +84,13 @@ Substeps:
   - **Skew:** the top product holds 1.0% of all events, the top 10 ~6.2%; the top user 61,845 events (bot-like), the top session 5,065 events.
   - **Cost:** 91 min (16 cores, 8 GB container): reading the 3 `.csv.gz` once and caching them 32 min, exact duplicates 30 min (two task retries after `OutOfMemoryError` on the 4 GB driver heap). One-off by design: the bronze layer (Step 6) turns the source into Parquet once.
 - [x] **4.3** **Data contract** (`docs/data-contract.md`) for the events as the producer will deliver them to `landing` (Step 5): fields, types, nullability, allowed values, what the producer adds (e.g. an `event_id` and the replay timestamps), the landing layout (`s3://landing/events/date=.../hour=.../batch-...jsonl.gz`, by arrival time), delivery guarantees and known data issues (from 4.2). `schemas.py`: the explicit `StructType` of the landing events, checked against the contract's table by a test
+- [ ] **4.4** **A second source: the ERP database** (simulated). The events say what was bought and for how much, never what it cost or weighed: like in a real company, that lives in another system. A SQLite file, `data/source/erp/erp.db` (the "ERP"), with four small tables, built once by a deterministic Spark job (`jobs/build_erp.py`) from the categories and products seen in the events:
+  - `categories` (one row per `category_id`, ~1.1K): `category_id`, `category_code`, `department` (its top level, `unknown` for the 24% without a code), the **target margin range** and the **typical weight range** of its products (e.g. smartphones: margin 5-15%, 0.2-0.4 kg; refrigerators: margin 20-30%, 50-90 kg). The products below draw their values inside these ranges;
+  - `suppliers` (~50): `supplier_id`, `name`, `country`;
+  - `products` (one row per product, ~243K): `product_id`, `category_id`, `brand`, `supplier_id`, `unit_cost`, `weight_kg`, `length_cm`, `width_cm`, `height_cm`, `updated_at`. Margin and weight drawn inside the category's ranges from a hash of `product_id`, dimensions consistent with the weight; `unit_cost = median price x (1 - margin)`; the supplier from a hash of the brand (one brand, one supplier). Category and brand: the product's most frequent ones in the events;
+  - `shipping_rates`, the carrier's price table: `min_kg`, `max_kg`, `cost` per weight bracket (e.g. 0-1 kg, 1-5 kg, 5-15 kg, ...). A shipment is charged by its **billable weight**: the larger of the real weight and the volumetric weight (`length x width x height / 5000`), so a big light box pays like a heavy one.
+
+  Deterministic (hashes, no random state to save): re-running gives the same database. Written with Spark's JDBC writer: the `sqlite-jdbc` jar is baked into the image like the s3a jars, and `coalesce(1)` before writing because SQLite allows a single writer. Documented as a second section of `docs/data-contract.md`. Keep it small: four tables, no update logic (see Suggestions)
 
 ## Step 5: Object storage + the dataset replayed as a live source
 
@@ -109,6 +116,7 @@ Substeps:
 ## Step 6: Layered pipeline (medallion) with persisted output
 
 - [ ] **6.1** **bronze** (`jobs/ingest_bronze.py`): read the landing JSON from `s3a://landing/events/` with the explicit schema, `PERMISSIVE` mode keeping corrupt records, keep the raw event line (fields the schema doesn't know yet are not lost; and money must be validated on the raw text, because Spark silently coerces `"12,50"` into `1250.00`, verified on PySpark 4.2: see "Spark guidelines" in `CLAUDE.md`), add `_ingested_at` and `_source_file` (`_metadata.file_path`), write as Parquet partitioned by ingestion date. Note: reading `landing/events/` makes Spark add `date` / `hour` columns from the `date=.../hour=...` folders (partition discovery), even with an explicit schema: they are the **arrival** partition, keep them under clear names (e.g. `_landing_date`, `_landing_hour`)
+- [ ] **6.1b** **bronze ERP** (`jobs/ingest_erp.py`): a daily full snapshot of each ERP table (4.4) read with Spark JDBC (`spark.read.jdbc`), written to `bronze/erp/<table>/snapshot_date=.../` as Parquet. Pull-based ingestion: Spark reads the database directly, nothing goes through `landing`. Keeping every snapshot answers "what did this cost on day X". Try a partitioned JDBC read (`partitionColumn`, `lowerBound`, `upperBound`, `numPartitions`) on `product_costs`
 - [ ] **6.2** **silver events**: proper types (`event_time` as timestamp, `price` as decimal), dedup (re-sent events by `event_id`; the dataset's own identical rows by a hash of all fields), split `category_code` (`electronics.smartphone`) into category levels, normalize empty brands / categories, hash `user_id` (treat it as personal data)
 - [ ] **6.3** **silver sessions and purchases**: sessions from `user_session` (start, end, duration, events, did it buy), purchases as their own table (the "orders" of this dataset); window functions over each session's events
 - [ ] **6.4** `quality/checks.py`: the rules of the data contract (4.3): unique keys, allowed `event_type` values, `price` >= 0 and a JSON number with at most 2 decimals (checked on the raw line), `event_time` in a sane range, required fields present; unit tests for each check
@@ -119,6 +127,7 @@ Substeps:
   - [ ] cart abandonment (carted, not bought in the session) and `remove_from_cart` rates
   - [ ] sessions: duration, events per session, conversion per session, hour-of-day / weekday patterns
   - [ ] price changes over time per product (the same product at different prices)
+  - [ ] **profitability**, enriching purchases with the ERP (4.4 / 6.1b): gross profit per purchase (`price - unit_cost - shipping_cost`, the shipping cost from the bracket of the product's billable weight), margin by department / category / brand / supplier / day, supplier ranking, margin erosion when a product's price drops (its cost stays the same). Two kinds of join: purchases with small tables by key (watch `explain()` pick a broadcast join) and billable weight with the price brackets by range (`BETWEEN`: a non-equi join, planned differently)
 - [ ] **6.8** `partitionBy` by date on silver / gold, and `repartition` by the partition column before writing to avoid the small files problem
 - [ ] **6.9** Row count reconciliation between layers (in / out / quarantined), logged per run
 - [ ] **6.10** Retire the flat synthetic dataset now that gold covers its analyses on real data: `jobs/generate_data.py`, `jobs/analyze_sales.py`, `SALES_SCHEMA`, `transforms/sales_analytics.py` and their tests
@@ -141,7 +150,7 @@ Substeps:
 
 ## Step 9: Modeling and performance
 
-- [ ] **9.1** Star schema from silver: `fact_events`, `fact_purchases`, `dim_product`, `dim_category`, `dim_user`, `dim_date`
+- [ ] **9.1** Star schema from silver: `fact_events`, `fact_purchases` (with cost, shipping and gross profit from the ERP), `dim_product` (with its supplier, weight and dimensions), `dim_supplier`, `dim_category` (from the ERP's `categories`), `dim_user`, `dim_date`
 - [ ] **9.2** SCD type 2 on `dim_product`: the same product shows up with different prices (and sometimes brand / category) over time
 - [ ] **9.3** Broadcast joins with the small dimensions
 - [ ] **9.4** Skew demo with the real skew of the data (the busiest users and products, found in 4.2): plain join vs AQE skew join (`spark.sql.adaptive.skewJoin.enabled`) vs manual salting, compared in the Spark UI
@@ -171,4 +180,5 @@ Substeps:
 Not part of the roadmap: optional extras, considered overkill for now. Pick them up anytime.
 
 - **pre-commit hooks**: run checks automatically before each `git commit` (trailing whitespace, end-of-file, yaml/toml syntax, large files, `ruff check --fix`, `ruff format`). Tip: run ruff as a `repo: local` hook (`uv run --frozen ruff`) so it uses the version pinned in `uv.lock`. The hook must be installed (`pre-commit install`) in the environment where commits are made (host vs devcontainer).
+- **ERP changes over time**: a small script that now and then updates some rows of the ERP database (4.4: new costs, a product moving to another supplier, new carrier prices, setting `updated_at`). Material for incremental JDBC ingestion (only rows with `updated_at` after the last run) and for SCD type 2 on costs and suppliers (9.2).
 - **CI with GitHub Actions**: on every push / pull request, run `ruff check` + `ruff format --check` and, once tests exist (Step 3), `pytest`. CI becomes really valuable once there are tests, since it guarantees nothing merges without them passing.
