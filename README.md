@@ -49,7 +49,7 @@ To see what the data looks like (rows per file and event type, nulls, invalid va
 uv run python -m sales_pipeline.jobs.profile_source
 ```
 
-It is a one-off check and a heavy one: ~1.5 h on 16 cores. Under Docker Desktop, reading tens of GB can fill the WSL2 VM's memory and starve Windows; running the job in a container with `--memory=8g` avoids it. The findings are recorded under 4.2 in `TODO.md`.
+It is a one-off check and a heavy one: ~1.5 h on 16 cores. Under Docker Desktop, reading tens of GB can fill the WSL2 VM's memory and starve Windows; running the job in a container with `--memory=8g` avoids it. The findings are recorded under 4.2 in `TODO.md`, and shaped into the [data contract](docs/data-contract.md) of the events the pipeline receives.
 
 ## Infrastructure
 
@@ -104,6 +104,7 @@ src/sales_pipeline/
   logging_setup.py
 scripts/         helper scripts outside the pipeline (dataset download)
 tests/           pytest suite (one shared local SparkSession, chispa for DataFrame comparisons)
+docs/            data-contract.md: the events as they arrive in the lake's landing zone
 data/            local datasets (not versioned)
 ```
 

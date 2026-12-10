@@ -151,7 +151,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `generate_da
 - Sales input: the `make_sales(*overrides)` fixture builds a `SALES_SCHEMA` DataFrame from partial dicts over `DEFAULT_SALE` (a completed $100 laptop order in New York); each test only writes the fields its case is about.
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each analysis' contract).
 - Tests mirror the package layout: `tests/transforms/test_sales_analytics.py` tests `sales_pipeline/transforms/sales_analytics.py`.
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -177,9 +177,9 @@ _Update this section as steps are completed._
 
 **Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
 
-From Step 4, 4.1 and 4.2 are done (`scripts/download_rees46.py`; `jobs/profile_source.py`, findings under 4.2 in `TODO.md`).
+Step 4 is done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`) and its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`).
 
-**Next:** the data contract + schema of the landing events (4.3), from the 4.2 findings. Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
+**Next:** the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
 
 **Layout:**
 ```
@@ -194,7 +194,8 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
   schemas.py             explicit StructTypes: SALES_SCHEMA (the flat synthetic dataset);
-                         REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text)
+                         REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text);
+                         LANDING_EVENT_SCHEMA (the landing events: docs/data-contract.md in code)
   spark.py               build_spark(app_name): SparkSession factory, no hardcoded master; adds the
                          jars (expand_jars) and the s3a options (s3a_options)
   jobs/                  entrypoints, one main() per job, owning all I/O
@@ -217,9 +218,14 @@ tests/                 pytest suite
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
   test_spark.py          expand_jars, s3a_options (pure Python)
+  test_schemas.py        LANDING_EVENT_SCHEMA == the contract's "Fields" table; the contract's example
+                         JSON reads exactly with it
   transforms/
     test_sales_analytics.py  one or two cases per analysis (filters, ranking, month boundaries, rates)
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
+docs/
+  data-contract.md       the landing events: layout, fields (types, nullability, rules), delivery
+                         guarantees, known data issues. Change it together with LANDING_EVENT_SCHEMA
 scripts/               helper scripts outside the package (no Spark)
   download_rees46.py     gets the REES46 monthly .csv.gz files (idempotent, size + SHA-256 pinned)
 data/                  local data root; contents gitignored (`data/*` + `!data/.gitkeep`)
@@ -259,3 +265,4 @@ Append one line per decision (date, what, why).
 - 2026-12-09: Keep supporting code minimal (rule under "How we work"): the producer is a replay of the dataset, a few dozen lines, no generation logic. The project is a single package (no uv workspace) until a second one is really needed.
 - 2026-12-10: REES46 downloaded from the publisher's host (`data.rees46.com`, one `.csv.gz` per month), not Kaggle (needs an account and API token) nor the Hugging Face mirror (a single 14.8 GB uncompressed CSV of Oct + Nov). **Three months, Oct-Dec 2019** (177,493,621 lines, 7.58 GB gzipped, 24.03 GB as CSV, measured): enough to replay for a long time; the other months (to Apr 2020) aren't worth the extra complexity. Files kept gzipped (Spark reads them directly; being non-splittable is a 4.2 lesson). No published checksums: size + SHA-256 measured on 2026-12-10 and pinned in the script.
 - 2026-12-10: Source profiled (4.2) with one Spark job over the raw text (every CSV column a string, `try_*` casts), so it reports invalid values instead of failing or silently nulling them. Read once + `repartition` + `persist(DISK_ONLY)` instead of one pass per question over the gzipped files (one core per file). Kept as a one-off tool (91 min); not optimised further (typed cache, hashed duplicate keys) because the bronze layer replaces the `.csv.gz` reads in Step 6.
+- 2026-12-10: Data contract v1 of the landing events (`docs/data-contract.md`), from the 4.2 findings. `event_id` = `<source month>:<line>` (readable, traceable to the source row, stable when re-sent); `event_time` shifted into the replay plus `sent_at` per batch; `price` a JSON number with at most 2 decimals (validated on the raw line in bronze, because the JSON reader coerces); landing partitioned by arrival time; at-least-once delivery, dedup by `event_id`. The source's own exact duplicates get distinct `event_id`s, so silver also dedups by content. `remove_from_cart` stays an allowed value (documented by the source) though never observed. A test keeps the contract's table and `LANDING_EVENT_SCHEMA` equal.

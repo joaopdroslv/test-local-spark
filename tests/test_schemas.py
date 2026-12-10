@@ -1,0 +1,58 @@
+"""The landing schema in code matches the data contract (docs/data-contract.md)."""
+
+import json
+import re
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+
+from sales_pipeline.schemas import LANDING_EVENT_SCHEMA
+
+CONTRACT = Path(__file__).parents[1] / "docs" / "data-contract.md"
+
+# | `event_id` | `string` | no | string | rule |
+ROW = re.compile(r"^\| `(?P<name>\w+)` \| `(?P<type>[^`]+)` \| (?P<nullable>yes|no) \|")
+
+
+def contract_section(title: str) -> str:
+    return CONTRACT.read_text(encoding="utf-8").split(f"## {title}", 1)[1].split("\n## ", 1)[0]
+
+
+def test_landing_schema_matches_the_contract_fields_table():
+    table = [
+        (m["name"], m["type"], m["nullable"] == "yes")
+        for m in map(ROW.match, contract_section("Fields").splitlines())
+        if m
+    ]
+    in_code = [(f.name, f.dataType.simpleString(), f.nullable) for f in LANDING_EVENT_SCHEMA]
+
+    assert in_code == table
+
+
+def test_contract_example_reads_exactly_with_the_schema(spark, tmp_path):
+    example = contract_section("Fields").split("```json", 1)[1].split("```", 1)[0]
+    event_line = json.dumps(json.loads(example))  # the example is wrapped over lines
+    (tmp_path / "batch.jsonl").write_text(event_line + "\n", encoding="utf-8")
+
+    rows = (
+        spark.read.schema(LANDING_EVENT_SCHEMA)
+        .option("mode", "FAILFAST")  # a value that doesn't fit its type fails the test
+        .json(str(tmp_path / "batch.jsonl"))
+        .collect()
+    )
+
+    assert [row.asDict() for row in rows] == [
+        {
+            "event_id": "2019-Oct:17",
+            "event_time": datetime(2026, 12, 10, 15, 39, 51, 250000),  # session time zone: UTC
+            "event_type": "view",
+            "product_id": 1004856,
+            "category_id": 2053013555631882655,  # > 2^53, yet exact
+            "category_code": "electronics.smartphone",
+            "brand": "samsung",
+            "price": Decimal("130.76"),
+            "user_id": 543272936,
+            "user_session": "8187d148-3c41-46d4-b0c0-9c08cd9dc564",
+            "sent_at": datetime(2026, 12, 10, 15, 40),
+        }
+    ]

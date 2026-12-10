@@ -11,6 +11,7 @@ so it is enforced by the data quality checks instead (Step 6).
 """
 
 from pyspark.sql.types import (
+    DecimalType,
     DoubleType,
     IntegerType,
     LongType,
@@ -37,6 +38,24 @@ REES46_COLUMNS = (
 # each value itself instead of letting the reader coerce or null it. The typed schema of
 # the events is the data contract's job (TODO 4.3).
 REES46_CSV_SCHEMA = StructType([StructField(name, StringType()) for name in REES46_COLUMNS])
+
+# The events the producer delivers to s3a://landing/events/ (gzipped JSON Lines): the
+# "Fields" table of docs/data-contract.md in code; tests/test_schemas.py keeps them equal.
+LANDING_EVENT_SCHEMA = StructType(
+    [
+        StructField("event_id", StringType(), nullable=False),  # "2019-Oct:17"
+        StructField("event_time", TimestampType(), nullable=False),  # replay time, UTC
+        StructField("event_type", StringType(), nullable=False),
+        StructField("product_id", LongType(), nullable=False),
+        StructField("category_id", LongType(), nullable=False),
+        StructField("category_code", StringType(), nullable=True),
+        StructField("brand", StringType(), nullable=True),
+        StructField("price", DecimalType(10, 2), nullable=False),
+        StructField("user_id", LongType(), nullable=False),
+        StructField("user_session", StringType(), nullable=True),
+        StructField("sent_at", TimestampType(), nullable=False),  # when the batch was written
+    ]
+)
 
 # Flat sales orders, one row per order, as written by `jobs/generate_data.py`.
 # Retired in TODO 6.10, once gold on the REES46 events covers its analyses.

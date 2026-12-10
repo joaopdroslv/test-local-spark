@@ -83,7 +83,7 @@ Substeps:
   - **Distinct (approx.):** 7.85M users, 242.6K products, 37.3M sessions, 1,133 categories, 132 category codes, 4,968 brands.
   - **Skew:** the top product holds 1.0% of all events, the top 10 ~6.2%; the top user 61,845 events (bot-like), the top session 5,065 events.
   - **Cost:** 91 min (16 cores, 8 GB container): reading the 3 `.csv.gz` once and caching them 32 min, exact duplicates 30 min (two task retries after `OutOfMemoryError` on the 4 GB driver heap). One-off by design: the bronze layer (Step 6) turns the source into Parquet once.
-- [ ] **4.3** **Data contract** (`docs/data-contract.md`) for the events as the producer will deliver them to `landing` (Step 5): fields, types, nullability, allowed values, what the producer adds (e.g. an `event_id` and the replay timestamps), the landing layout (`s3://landing/events/date=.../hour=.../batch-...jsonl.gz`, by arrival time), delivery guarantees and known data issues (from 4.2). `schemas.py`: the explicit `StructType` of the landing events, checked against the contract's table by a test
+- [x] **4.3** **Data contract** (`docs/data-contract.md`) for the events as the producer will deliver them to `landing` (Step 5): fields, types, nullability, allowed values, what the producer adds (e.g. an `event_id` and the replay timestamps), the landing layout (`s3://landing/events/date=.../hour=.../batch-...jsonl.gz`, by arrival time), delivery guarantees and known data issues (from 4.2). `schemas.py`: the explicit `StructType` of the landing events, checked against the contract's table by a test
 
 ## Step 5: Object storage + the dataset replayed as a live source
 
