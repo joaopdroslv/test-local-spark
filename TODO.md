@@ -56,12 +56,21 @@ data/               # all generated/landed data (gitignored)
 
 Goal: replace the small synthetic flat dataset with a **real, big public dataset**, understood (profiled) and described (data contract) before any pipeline is built on it.
 
-**The dataset: REES46 "eCommerce behavior data from multi category store"** (Open CDP project; [Kaggle](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store), with a [Hugging Face mirror](https://huggingface.co/datasets/kevykibbz/ecommerce-behavior-data-from-multi-category-store_oct-nov_2019) of the monthly files as `.gz`). Events of a large online store: `event_time`, `event_type` (`view`, `cart`, `remove_from_cart`, `purchase`), `product_id`, `category_id`, `category_code`, `brand`, `price`, `user_id`, `user_session`. Reported by third parties (to be confirmed in 4.1 / 4.2): Oct + Nov 2019 hold ~110 million rows (~42M + ~67M), ~14.7 GB of CSV (~4.3 GB gzipped); the full dataset runs to Apr 2020; it contains fully identical duplicate rows. Chosen over NYC Taxi because it is e-commerce (closest to the sales theme) and already an event stream with timestamps, so replaying it as a live source (Step 5) is natural.
+**The dataset: REES46 "eCommerce behavior data from multi category store"** (Open CDP project; [Kaggle](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store); the publisher also hosts one `.csv.gz` per month at `https://data.rees46.com/datasets/marketplace/`, which is what 4.1 downloads). Events of a large online store: `event_time`, `event_type` (`view`, `cart`, `remove_from_cart`, `purchase`), `product_id`, `category_id`, `category_code`, `brand`, `price`, `user_id`, `user_session`. We use **Oct-Dec 2019**, measured in 4.1 (data lines, header excluded; 4.2 confirms them as rows):
+
+| File | Gzipped | CSV | Lines |
+|---|---|---|---|
+| `2019-Oct.csv.gz` | 1.74 GB | 5.67 GB | 42,448,764 |
+| `2019-Nov.csv.gz` | 2.89 GB | 9.01 GB | 67,501,979 |
+| `2019-Dec.csv.gz` | 2.95 GB | 9.36 GB | 67,542,878 |
+| **Total** | **7.58 GB** | **24.03 GB** | **177,493,621** |
+
+The publisher has more months (to Apr 2020, ~285M events in all); three are plenty and keep things simple. Reported by third parties: it contains fully identical duplicate rows. Chosen over NYC Taxi because it is e-commerce (closest to the sales theme) and already an event stream with timestamps, so replaying it as a live source (Step 5) is natural.
 
 The source files live outside the lake (`data/source/rees46/`, gitignored): they play the source system's database.
 
 Substeps:
-- [ ] **4.1** Get the dataset: a small download script (`scripts/download_rees46.py` or similar) fetching the Oct + Nov 2019 files into `data/source/rees46/`, idempotent (skips files already there) and with a size / checksum check. Start with one month if disk or time is short
+- [x] **4.1** Get the dataset: a small download script (`scripts/download_rees46.py`) fetching the Oct, Nov and Dec 2019 files into `data/source/rees46/`, idempotent (skips files already there) and with a size / checksum check. Start with one month if disk or time is short
 - [ ] **4.2** **Profile it with Spark** (`jobs/profile_source.py`): row counts per file and event type, time range and whether the files are sorted by `event_time`, nulls per column (`brand`, `category_code`, `user_session`), exact duplicate rows, price distribution (zeros, outliers), distinct users / products / sessions, skew (top users and products). Findings go into the contract (4.3)
 - [ ] **4.3** **Data contract** (`docs/data-contract.md`) for the events as the producer will deliver them to `landing` (Step 5): fields, types, nullability, allowed values, what the producer adds (e.g. an `event_id` and the replay timestamps), the landing layout (`s3://landing/events/date=.../hour=.../batch-...jsonl.gz`, by arrival time), delivery guarantees and known data issues (from 4.2). `schemas.py`: the explicit `StructType` of the landing events, checked against the contract's table by a test
 
@@ -117,7 +126,7 @@ Substeps:
 - [ ] **8.2** Silver / gold receive `--date` (or a range) and reprocess only affected partitions
 - [ ] **8.3** **Idempotent** jobs: running the same date twice gives the same result (dynamic partition overwrite or `MERGE`)
 - [ ] **8.4** Late data: events with an old `event_time` update the right partitions (watermark / reprocessing window)
-- [ ] **8.5** Backfill: bulk-load the full source files (~110M rows) into bronze in one batch job, and a command to (re)run silver / gold over a date range. The volume test of the project
+- [ ] **8.5** Backfill: bulk-load the full source files (~177M rows) into bronze in one batch job, and a command to (re)run silver / gold over a date range. The volume test of the project
 
 ## Step 9: Modeling and performance
 

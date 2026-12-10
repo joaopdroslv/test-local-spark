@@ -1,6 +1,6 @@
 # sales-pipeline
 
-A local PySpark pipeline evolved step by step toward production standards: layered lake (medallion), table formats, incremental processing, data quality, object storage and orchestration, all running on a single machine. Its source is a real e-commerce events dataset ([REES46](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store), ~110 million events), replayed into the lake as if it were live.
+A local PySpark pipeline evolved step by step toward production standards: layered lake (medallion), table formats, incremental processing, data quality, object storage and orchestration, all running on a single machine. Its source is a real e-commerce events dataset ([REES46](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store), Oct-Dec 2019, ~177 million events), replayed into the lake as if it were live.
 
 It is a learning project: each improvement is a small, reviewable commit. The roadmap is in [`TODO.md`](TODO.md).
 
@@ -31,6 +31,17 @@ uv run python -m sales_pipeline.jobs.analyze_sales --keep-ui         # wait for 
 ```
 
 Every job has `--help`. While a job runs, the Spark UI is at http://localhost:4040; `--keep-ui` keeps it up after the analyses finish.
+
+## The dataset
+
+The source data is the REES46 e-commerce events dataset (Oct-Dec 2019, ~177 million events). Download it once (~7.6 GB, gzipped CSV; 24 GB uncompressed) into `data/source/rees46/`:
+
+```bash
+uv run python scripts/download_rees46.py                    # all 3 months
+uv run python scripts/download_rees46.py 2019-Oct.csv.gz    # just October (~1.7 GB)
+```
+
+Re-running skips files already downloaded; each download is checked against a pinned size and SHA-256.
 
 ## Infrastructure
 
@@ -83,6 +94,7 @@ src/sales_pipeline/
   spark.py       SparkSession factory
   schemas.py     explicit schemas of the datasets
   logging_setup.py
+scripts/         helper scripts outside the pipeline (dataset download)
 tests/           pytest suite (one shared local SparkSession, chispa for DataFrame comparisons)
 data/            local datasets (not versioned)
 ```

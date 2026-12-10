@@ -2,7 +2,7 @@
 
 ## Project
 
-A learning project: a local PySpark pipeline evolved **step by step** toward production standards (a simulated big data context), over a real e-commerce events dataset (REES46, ~110M events; TODO Step 4) replayed into an S3-compatible lake as if it were live.
+A learning project: a local PySpark pipeline evolved **step by step** toward production standards (a simulated big data context), over a real e-commerce events dataset (REES46, Oct-Dec 2019, ~177M events; TODO Step 4) replayed into an S3-compatible lake as if it were live.
 The roadmap lives in [`TODO.md`](TODO.md).
 
 ## How we work
@@ -88,6 +88,9 @@ uv run ruff format .                               # format
 uv run pytest                                      # tests (need Java 17+: devcontainer, or the container below)
 
 uv run python -m sales_pipeline.jobs.check_lake    # smoke test: Spark writes/lists/reads/deletes on the lake
+uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
+                                                   # REES46 Oct-Dec 2019 (.csv.gz, ~7.6 GB) -> data/source/rees46/
+                                                   # skips files already there; size + SHA-256 checked
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets
 docker compose down                                # stop (volume lake-data kept; add -v to wipe the lake)
@@ -165,7 +168,9 @@ _Update this section as steps are completed._
 
 **Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
 
-**Next:** Step 4, the real dataset (REES46): download (4.1), profile with Spark (4.2), data contract + schema (4.3). Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
+From Step 4, 4.1 is done (`scripts/download_rees46.py`).
+
+**Next:** the rest of Step 4, the real dataset (REES46): profile with Spark (4.2), data contract + schema (4.3). Then the rest of Step 5: a small producer replaying it into `landing`. Until gold covers its analyses (6.10), the jobs still run on the original synthetic flat dataset below.
 
 **Layout:**
 ```
@@ -175,7 +180,8 @@ docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data)
                        (buckets landing / bronze / silver / gold); subnet 172.30.215.0/24
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
-                         and credentials (secret excluded from repr)
+                         and credentials (secret excluded from repr); dataset paths (sales_path,
+                         rees46_dir)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
   schemas.py             explicit StructTypes: SALES_SCHEMA (the flat synthetic dataset)
@@ -198,8 +204,12 @@ tests/                 pytest suite
   test_spark.py          expand_jars, s3a_options (pure Python)
   transforms/
     test_sales_analytics.py  one or two cases per analysis (filters, ranking, month boundaries, rates)
+scripts/               helper scripts outside the package (no Spark)
+  download_rees46.py     gets the REES46 monthly .csv.gz files (idempotent, size + SHA-256 pinned)
 data/                  local data root; contents gitignored (`data/*` + `!data/.gitkeep`)
   sales_parquet/         generated flat sales (the maintainer's copy: ~2.8 GB, 100 files)
+  source/rees46/         REES46 source files (2019-{Oct,Nov,Dec}.csv.gz, 7.6 GB, 177.5M lines; 24 GB
+                         as CSV): the "source system"
 TODO.md                roadmap
 ```
 
@@ -231,3 +241,4 @@ Append one line per decision (date, what, why).
 - 2026-12-08: s3a on RustFS works (no need for the SeaweedFS fallback): `check_lake` writes, lists, reads back identical data and deletes. Jars baked into the image (hadoop-aws 3.5.0 + AWS SDK bundle 2.35.4 + analyticsaccelerator 1.3.1, SHA-1 verified) and pointed to by `SALES_PIPELINE_SPARK_JARS`, instead of `spark.jars.packages`. Default committer kept for now (rename-based, slow with many files); magic committer is TODO 9.7.
 - 2026-12-09: **Source: the REES46 e-commerce events dataset** (Oct + Nov 2019, ~110M rows, ~14.7 GB CSV per third-party counts, to be confirmed in 4.1 / 4.2), chosen over NYC Taxi for being e-commerce and already an event stream. Step 4 gets it, profiles it with Spark and writes its data contract; a small producer (Step 5) replays it into `landing` as if happening now. Steps 6–11 planned around it (funnel, sessions, product price SCD2, real skew); the flat synthetic dataset of Step 2 is retired in 6.10.
 - 2026-12-09: Keep supporting code minimal (rule under "How we work"): the producer is a replay of the dataset, a few dozen lines, no generation logic. The project is a single package (no uv workspace) until a second one is really needed.
+- 2026-12-10: REES46 downloaded from the publisher's host (`data.rees46.com`, one `.csv.gz` per month), not Kaggle (needs an account and API token) nor the Hugging Face mirror (a single 14.8 GB uncompressed CSV of Oct + Nov). **Three months, Oct-Dec 2019** (177,493,621 lines, 7.58 GB gzipped, 24.03 GB as CSV, measured): enough to replay for a long time; the other months (to Apr 2020) aren't worth the extra complexity. Files kept gzipped (Spark reads them directly; being non-splittable is a 4.2 lesson). No published checksums: size + SHA-256 measured on 2026-12-10 and pinned in the script.
