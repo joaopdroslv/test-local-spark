@@ -101,6 +101,7 @@ uv run rees46-producer                             # replay the source into s3:/
                                                    # resumes from data/producer/state.json; delete it to restart)
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets + producer
+docker compose up -d storage-init                  # the lake only (RustFS + buckets), no producer
 docker compose up -d --build producer              # rebuild the producer's image after changing sources/producer
 PRODUCER_SPEEDUP=60 docker compose up -d producer  # (re)create it at another speed (also: .env file)
 docker compose stop producer                       # pause the replay (position kept in volume producer-state)
@@ -180,20 +181,20 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 
 - All runtime settings of the pipeline live in `src/sales_pipeline/config.py` (the source packages have their own: `PRODUCER_*` in `rees46_producer/config.py`, `ERP_JDBC_JARS`): env vars prefixed `SALES_PIPELINE_`, each with a default that works in the devcontainer. Add new settings there (and to the README table), never as constants scattered in jobs.
 - Jobs call `load_settings()` at startup; nothing reads `os.environ` at import time.
-- Dataset locations are strings derived from `data_dir` (properties on `Settings`), so they can become `s3a://` URIs in Step 5 without code changes.
+- Dataset locations are strings derived from `data_dir` (properties on `Settings`), so they can become `s3a://` URIs (`Settings.lake_uri`) without code changes.
 - Secrets (`lake_secret_key`) are `field(repr=False)`: logging or printing `Settings` must never leak them. Any new secret setting follows the same rule (and gets a test in `tests/test_config.py`).
-- Lake endpoint per place: devcontainer / host scripts → `http://host.docker.internal:9100` (default; the devcontainer is not on the compose network, so it goes through the published port); containers on the compose network (Spark cluster; the producer via `PRODUCER_LAKE_ENDPOINT`) → `http://rustfs:9000` via `SALES_PIPELINE_LAKE_ENDPOINT`. `host.docker.internal` is provided by Docker Desktop; on a plain Linux Docker a container needs `--add-host=host.docker.internal:host-gateway`.
-- The compose file reads the same `SALES_PIPELINE_LAKE_ACCESS_KEY` / `SALES_PIPELINE_LAKE_SECRET_KEY` as the pipeline: one setting, one name.
+- Lake endpoint per place: devcontainer / host scripts → `http://host.docker.internal:9100` (default; the devcontainer is not on the compose network, so it goes through the published port); containers on the compose network → `http://rustfs:9000` (the producer: `PRODUCER_LAKE_ENDPOINT`, set in the compose; a Spark cluster later: `SALES_PIPELINE_LAKE_ENDPOINT`). `host.docker.internal` is provided by Docker Desktop; on a plain Linux Docker a container needs `--add-host=host.docker.internal:host-gateway`.
+- The compose file reads the same `SALES_PIPELINE_LAKE_ACCESS_KEY` / `SALES_PIPELINE_LAKE_SECRET_KEY` as the pipeline (one setting, one name) for RustFS and `storage-init`, and passes them to the producer as `PRODUCER_LAKE_ACCESS_KEY` / `_SECRET_KEY`. Compose-only variables: `PRODUCER_SPEEDUP`, `PRODUCER_FLUSH_INTERVAL_SECONDS`, `PRODUCER_LOG_LEVEL` (passed through) and `LANDING_RETENTION_DAYS` (default 7).
 
 ## Current state
 
 _Update this section as steps are completed._
 
-**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. From Step 5, 5.1–5.6 and 5.8 are done (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`; the replay producer, `sources/producer/`, running as the compose service `producer`; landing objects expire after 7 days).
+**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests), Step 4 (the source), Step 5 (lake + replay producer; 5.7, injected data issues, deferred). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. Step 5 in short: Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`; the replay producer, `sources/producer/`, running as the compose service `producer`; landing objects expire after 7 days; README has a quick start.
 
-Step 4 is done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
+Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-**Next:** the Step 5 docs review (5.9); 5.7 (injected data issues) is deferred until bronze / silver exist. Until gold (6.6) there is no analysis job: `profile_source` and `check_lake` are the pipeline's Spark jobs.
+**Next:** Step 6, starting with bronze (6.1: the landing events into Parquet). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job: `profile_source` and `check_lake` are the pipeline's Spark jobs.
 
 **Layout:**
 ```

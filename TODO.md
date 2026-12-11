@@ -119,7 +119,7 @@ Substeps:
 - [x] **5.8** Storage guard: a lifecycle rule expiring old objects in the `landing` bucket (a continuous producer fills the disk)
 
   Done in `storage-init` (`put-bucket-lifecycle-configuration`, re-applied on every `up`): objects expire `LANDING_RETENTION_DAYS` (default 7) days after they are written. RustFS 1.0.6 supports it, checked on a scratch bucket: the rule reads back, each object gets its `x-amz-expiration` date (written on Dec 11, 7 days -> Dec 19 00:00 UTC: rounded up to midnight, as on AWS), and a rule with a date in the past deleted its objects within ~15 s while the others stayed. An invalid value (0 days) fails `storage-init`, so the producer doesn't start
-- [ ] **5.9** Docs: README (how to download, start the stack and the producer) and `CLAUDE.md`
+- [x] **5.9** Docs: README (how to download, start the stack and the producer) and `CLAUDE.md`. README got a quick start (download, build the ERP, `docker compose up -d`, follow the producer) and the lake-only command; found on the way: started before the download, the producer exited 0 and stayed stopped, so now it fails until the files are there (Docker restarts it)
 
 ## Step 6: Layered pipeline (medallion) with persisted output
 

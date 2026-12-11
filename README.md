@@ -6,7 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The source data is in place (roadmap Step 4): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a small producer replays the events into it as if they were happening now. Next: the producer as a Docker service, then the bronze / silver / gold pipeline (Steps 5-6).
+The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. Next: the pipeline itself, bronze / silver / gold (Step 6).
 
 ## Setup
 
@@ -15,6 +15,19 @@ PySpark 4.x needs Java 17+, so the project runs inside a **devcontainer** (Pytho
 1. Open the folder in VS Code and choose **Reopen in Container** (after changes to `.devcontainer/`, run **Dev Containers: Rebuild Container**).
 2. The container runs `uv sync --frozen --all-packages` on creation, installing the exact versions in `uv.lock` (the pipeline and the simulated source systems under `sources/`).
 3. `docker` and `docker compose` work inside the container: they drive the host's Docker (Docker Desktop must be running).
+
+## Quick start
+
+From zero to events arriving in the lake, in the devcontainer:
+
+```bash
+uv run python scripts/download_rees46.py   # once: the source files (~7.6 GB)
+uv run build-erp                           # once: the simulated ERP database (~10 min; needed from Step 6)
+docker compose up -d                       # the lake (RustFS + buckets) and the producer
+docker compose logs -f producer            # a batch of events lands every minute
+```
+
+The lake's console (http://localhost:9101, user `sales-pipeline`, password `sales-pipeline-secret`) shows the batches under `landing/events/`. `docker compose stop` pauses everything; `up -d` again continues where the replay was.
 
 ## Usage
 
@@ -57,10 +70,11 @@ uv run build-erp
 `docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container, which also makes `landing` a buffer rather than an archive: its objects expire after `LANDING_RETENTION_DAYS` (default 7; bronze keeps the history). It also runs the producer that feeds the lake (below): download the dataset first.
 
 ```bash
-docker compose up -d       # start (from the host or from the devcontainer)
-docker compose ps          # status
-docker compose down        # stop (data is kept in the lake-data volume)
-docker compose down -v     # stop and delete all lake data
+docker compose up -d                # start (from the host or from the devcontainer)
+docker compose up -d storage-init   # just the lake, without the producer
+docker compose ps                   # status
+docker compose down                 # stop and remove the containers (the volumes are kept)
+docker compose down -v              # ... and delete the volumes: all lake data and the producer's position
 ```
 
 | | URL | |
@@ -89,7 +103,7 @@ PRODUCER_SPEEDUP=60 docker compose up -d producer  # recreate it at another spee
 docker compose up -d --build producer              # after changing its code
 ```
 
-It runs from its own small image (`sources/producer/Dockerfile`: Python and boto3, no Spark), reads the downloaded files through a read-only mount, and keeps its position in the `producer-state` volume (`docker compose down -v` deletes it with the lake data, so the replay starts over). If it crashes (e.g. the lake is down) Docker restarts it; once the source is exhausted it exits and stays stopped.
+It runs from its own small image (`sources/producer/Dockerfile`: Python and boto3, no Spark), reads the downloaded files through a read-only mount, and keeps its position in the `producer-state` volume (`docker compose down -v` deletes it with the lake data, so the replay starts over). If it crashes (e.g. the lake is down) Docker restarts it; once the source is exhausted it exits and stays stopped. Started before the download, it fails with `No *.csv.gz files in /source` and Docker keeps restarting it, more and more slowly, until the files are there.
 
 It also runs outside Docker:
 
