@@ -115,7 +115,7 @@ PRODUCER_SPEEDUP=60 docker compose up -d producer  # (re)create it at another sp
 docker compose stop producer                       # pause the replay (position kept in volume producer-state)
 docker compose logs -f producer                    # one line per batch
 docker compose logs -f scheduler                   # job runs (start, exit code, duration) + their logs
-SALES_PIPELINE_SCHEDULE_BRONZE='* * * * *' docker compose up -d scheduler   # another cron (UTC)
+docker compose restart scheduler                   # after changing a job's cron in orchestration/jobs.py
 uv run python -m sales_pipeline.orchestration.scheduler   # the same scheduler outside Docker
 docker compose down                                # stop (volumes kept; add -v to wipe the lake AND the position)
 ```
@@ -261,10 +261,11 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     bronze.py              to_bronze: landing lines -> contract fields (from_json, PERMISSIVE) + _raw,
                            _is_corrupt, _source_file, _landing_date / _landing_hour, _ingested_at
   orchestration/         running the jobs on a cadence (APScheduler; the compose service `scheduler`)
-    jobs.py                what runs and when: scheduled_jobs(settings) -> {job: cron} (ingest_erp,
-                           ingest_bronze); run_job (a job as a subprocess, logs exit code + duration)
-    scheduler.py           build_scheduler({job: cron}): CronTrigger.from_crontab (UTC), also at
-                           startup; one at a time, max_instances=1, coalesce; main() with SIGTERM
+    jobs.py                the job definitions: scheduled_jobs {job: cron, UTC} (ingest_bronze every
+                           5 min, ingest_erp daily 03:00), default_args (max_instances=1, coalesce,
+                           misfire_grace_time=None), run_job (a job as a subprocess, logs exit code)
+    scheduler.py           only runs them: build_scheduler (CronTrigger.from_crontab, UTC, also at
+                           startup, **default_args; one at a time), main() with SIGTERM
   quality/               data quality checks (empty until Step 6)
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC jar)
@@ -362,4 +363,4 @@ Append one line per decision (date, what, why).
 - 2026-12-11: Bronze (6.1) partitioned by **arrival day** (`_landing_date`), not ingestion date: re-running a day rewrites its partition (dynamic overwrite) instead of appending a copy, so the job is idempotent without tracking which files it has seen. Each run re-reads the last `--days` (2) arrival days of landing: simple, never misses a late or around-midnight batch, and cheap at real time (~1.4M events/day); file tracking is Step 8. Landing read as **text + `from_json`** rather than the JSON reader, to keep every raw line (`_raw`) and flag `_is_corrupt` while parsing the contract's fields best-effort; bronze judges nothing (quality checks are 6.4).
 - 2026-12-11: ERP into bronze (6.1b): one reader for every table (`sources.read_erp_table`), a full snapshot per table per day under `_snapshot_date` (idempotent per day, every day kept), the connection read-only (`open_mode=1`). Ids read as `bigint` through `customSchema` (they arrive as `decimal(20,0)` otherwise). `products` read in 4 partitions to learn the partitioned JDBC read, though at 240K rows from a local file it makes no real difference (~11 s for the table, write included). The dynamic-partition-overwrite write is now one helper for both bronze jobs (`lake.overwrite_partitions`).
 - 2026-12-11: Scheduler pulled forward from 10.5 to 6.1c (maintainer's call: see bronze and the ERP ingest run on their own before silver), in a reduced form: APScheduler in a compose service that reuses the devcontainer image with the repo mounted read-only, each job a subprocess with local Spark, one at a time. Rework accepted for 10.5 (cluster, `spark-submit`). `stop_grace_period: 2m` so `docker compose stop` lets a running job finish instead of killing it mid-commit (verified: exit 137 before, 0 after).
-- 2026-12-11: The scheduler's timing is cron expressions (maintainer's preference: one string reads at a glance), `SALES_PIPELINE_SCHEDULE_BRONZE` (`*/5 * * * *`) and `SALES_PIPELINE_SCHEDULE_ERP` (`0 3 * * *`, UTC), read by APScheduler's `CronTrigger.from_crontab`; and its code is split in `orchestration/jobs.py` (which jobs, when, how one runs) and `orchestration/scheduler.py` (the scheduler and its rules). A `jobs.py` next to the `jobs/` package would clash, hence the `orchestration` package.
+- 2026-12-11: Scheduler code split by the maintainer's taste: `orchestration/jobs.py` holds the job definitions (each job's cron, hard-coded next to it, plus `default_args`, the rules every job runs under, Airflow-style) and `orchestration/scheduler.py` only builds and runs the scheduler. Cron expressions (UTC) because one string reads at a glance (`CronTrigger.from_crontab`); in code, not env vars: when a job runs is part of its definition, changed in a commit. A `jobs.py` next to the `jobs/` package would clash, hence the `orchestration` package.

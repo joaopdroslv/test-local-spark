@@ -114,9 +114,6 @@ services:
       SALES_PIPELINE_LAKE_ENDPOINT: http://rustfs:9000
       SALES_PIPELINE_LAKE_ACCESS_KEY: ${SALES_PIPELINE_LAKE_ACCESS_KEY:-sales-pipeline}
       SALES_PIPELINE_LAKE_SECRET_KEY: ${SALES_PIPELINE_LAKE_SECRET_KEY:-sales-pipeline-secret}
-      # When each job runs, cron in UTC (defaults: every 5 minutes / daily at 03:00)
-      SALES_PIPELINE_SCHEDULE_BRONZE: ${SALES_PIPELINE_SCHEDULE_BRONZE:-*/5 * * * *}
-      SALES_PIPELINE_SCHEDULE_ERP: ${SALES_PIPELINE_SCHEDULE_ERP:-0 3 * * *}
       # Spark's console progress bars are for a terminal, noise in `docker compose logs`
       PYSPARK_SUBMIT_ARGS: --conf spark.ui.showConsoleProgress=false pyspark-shell
     volumes:

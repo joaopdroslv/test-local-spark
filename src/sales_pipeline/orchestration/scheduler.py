@@ -6,11 +6,10 @@ APScheduler in one process, no database, no web UI: for a few jobs on a cron sch
 is all an orchestrator needs to do (Airflow & co. add dependencies between tasks, retries,
 backfills and a UI, at the price of a whole stack).
 
-- One job at a time (a single worker): two local Spark sessions would need twice the memory.
-- A job still running when its next turn comes is not started again (max_instances=1), and
-  turns missed meanwhile collapse into one (coalesce).
-- Every job also runs once at startup, so a fresh stack fills bronze right away.
-- A wrong cron expression fails at startup (ValueError), not at the first run.
+Which jobs, when and under which rules is jobs.py's business; this module only runs them:
+- one job at a time (a single worker): two local Spark sessions would need twice the memory;
+- every job also once at startup, so a fresh stack fills bronze right away;
+- a wrong cron expression fails at startup (ValueError), not at the first run.
 """
 
 import logging
@@ -21,16 +20,15 @@ from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
-from sales_pipeline.orchestration.jobs import run_job, scheduled_jobs
+from sales_pipeline.orchestration.jobs import default_args, run_job, scheduled_jobs
 
 # Explicit name: run as "__main__" (see CLAUDE.md, logging conventions)
 logger = logging.getLogger("sales_pipeline.orchestration.scheduler")
 
 
-def build_scheduler(jobs: dict[str, str]) -> BlockingScheduler:
-    """A scheduler for `jobs` ({job: cron expression}), not started yet."""
+def build_scheduler(jobs: dict[str, str] = scheduled_jobs) -> BlockingScheduler:
+    """A scheduler for `jobs` ({job: cron}), not started yet."""
     scheduler = BlockingScheduler(
         executors={"default": ThreadPoolExecutor(max_workers=1)}, timezone=UTC
     )
@@ -42,16 +40,14 @@ def build_scheduler(jobs: dict[str, str]) -> BlockingScheduler:
             args=[job],
             id=job,
             next_run_time=now,  # once at startup too
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=None,  # a turn delayed by the one-job-at-a-time queue still runs
+            **default_args,
         )
     return scheduler
 
 
 def main() -> None:
     configure_logging()
-    scheduler = build_scheduler(scheduled_jobs(load_settings()))
+    scheduler = build_scheduler()
 
     # docker stop sends SIGTERM: stop scheduling, and let a running job finish (the process
     # exits once the worker thread is done; the compose gives it stop_grace_period)

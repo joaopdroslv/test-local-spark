@@ -1,32 +1,22 @@
 """The scheduled jobs and how one run happens (pure Python: no job really runs)."""
 
+import importlib
 import logging
 import subprocess
 import sys
 
-from sales_pipeline.config import Settings
+import pytest
+from apscheduler.triggers.cron import CronTrigger
+
 from sales_pipeline.orchestration import jobs
 
 
-def test_jobs_and_their_cron_come_from_the_settings():
-    settings = Settings(
-        data_dir="data",
-        driver_memory="1g",
-        spark_master=None,
-        log_level="INFO",
-        spark_log_level="WARN",
-        spark_jars="",
-        lake_endpoint="http://lake.invalid:9000",
-        lake_access_key="test",
-        lake_secret_key="test",
-        schedule_bronze="*/2 * * * *",
-        schedule_erp="30 1 * * *",
-    )
+@pytest.mark.parametrize("name", list(jobs.scheduled_jobs))
+def test_every_scheduled_job_is_a_job_module_with_a_valid_cron(name):
+    module = importlib.import_module(f"sales_pipeline.jobs.{name}")
 
-    assert list(jobs.scheduled_jobs(settings).items()) == [
-        ("ingest_erp", "30 1 * * *"),
-        ("ingest_bronze", "*/2 * * * *"),
-    ]
+    assert callable(module.main)
+    CronTrigger.from_crontab(jobs.scheduled_jobs[name])  # raises ValueError if malformed
 
 
 def test_run_job_runs_the_job_module_and_returns_its_exit_code(monkeypatch, caplog):

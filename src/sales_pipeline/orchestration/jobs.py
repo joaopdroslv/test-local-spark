@@ -1,7 +1,8 @@
-"""The scheduled jobs: which pipeline jobs run, when (cron), and how one run happens.
+"""The scheduled jobs: which pipeline jobs run, when, with which rules, and how one run happens.
 
-To schedule another job (e.g. silver, gold), add it to `scheduled_jobs`, with its cron
-expression in config.py like the others.
+To schedule another job (e.g. silver, gold), add it to `scheduled_jobs`. To change when a job
+runs, change its cron here: the scheduler reads this file when it starts (in the stack,
+`docker compose restart scheduler`).
 """
 
 import logging
@@ -9,22 +10,24 @@ import subprocess
 import sys
 import time
 
-from sales_pipeline.config import Settings
-
 logger = logging.getLogger(__name__)
 
+# {job: cron}. Each job is a module of sales_pipeline.jobs. Cron: minute hour day-of-month
+# month day-of-week, always in UTC
+scheduled_jobs = {
+    "ingest_bronze": "*/5 * * * *",  # every 5 minutes
+    "ingest_erp": "0 3 * * *",  # every day at 03:00 UTC (midnight in Brasília)
+}
 
-def scheduled_jobs(settings: Settings) -> dict[str, str]:
-    """{job (a module of sales_pipeline.jobs): cron expression}. Jobs due at the same time
-    (e.g. at startup) run one after the other, in no guaranteed order.
-
-    Cron: minute hour day-of-month month day-of-week, in UTC. "*/5 * * * *" = every 5
-    minutes, "0 3 * * *" = every day at 03:00.
-    """
-    return {
-        "ingest_erp": settings.schedule_erp,
-        "ingest_bronze": settings.schedule_bronze,
-    }
+# The rules every job runs under (APScheduler's job options)
+default_args = {
+    # A run still going when the next turn comes: the next turn is not started
+    "max_instances": 1,
+    # Turns missed meanwhile (that run, or the scheduler down) collapse into one run
+    "coalesce": True,
+    # A turn delayed by the one-job-at-a-time queue still runs, however late
+    "misfire_grace_time": None,
+}
 
 
 def run_job(name: str) -> int:

@@ -135,7 +135,7 @@ uv run python -m sales_pipeline.jobs.ingest_bronze --days 7    # catch up on a w
 uv run python -m sales_pipeline.jobs.ingest_erp                # today's snapshot of the ERP (needs build-erp)
 ```
 
-In the stack, the `scheduler` service runs them on its own: `ingest_bronze` every 5 minutes and `ingest_erp` every day at 03:00 UTC, both also right after `docker compose up -d`. The timing is a cron expression per job (in UTC), changed with `SALES_PIPELINE_SCHEDULE_BRONZE` / `SALES_PIPELINE_SCHEDULE_ERP`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze` bucket of the console. To see it go faster, `SALES_PIPELINE_SCHEDULE_BRONZE='* * * * *' PRODUCER_SPEEDUP=60 docker compose up -d` (every minute). The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
+In the stack, the `scheduler` service runs them on its own: `ingest_bronze` every 5 minutes and `ingest_erp` every day at 03:00 UTC, both also right after `docker compose up -d`. When each job runs is a cron expression (UTC) in its definition, `src/sales_pipeline/orchestration/jobs.py`; after changing one, `docker compose restart scheduler`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze` bucket of the console. To see more data arrive, `PRODUCER_SPEEDUP=60 docker compose up -d`. The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
 
 **Bronze** (`s3a://bronze/events/`, Parquet, one partition per arrival day) keeps every line that arrived in `landing`, valid or not: the event's fields parsed with the contract's schema, the raw line as received (`_raw`), a `_is_corrupt` flag, and where and when it came from. Running it again rewrites the days it reads, so it never duplicates rows; days that already expired from `landing` stay in bronze.
 
@@ -156,8 +156,6 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 | `SALES_PIPELINE_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API of the lake; `http://rustfs:9000` from containers on the compose network |
 | `SALES_PIPELINE_LAKE_ACCESS_KEY` | `sales-pipeline` | lake credentials (local RustFS defaults) |
 | `SALES_PIPELINE_LAKE_SECRET_KEY` | `sales-pipeline-secret` | never shown when settings are logged or printed |
-| `SALES_PIPELINE_SCHEDULE_BRONZE` | `*/5 * * * *` | when the scheduler runs `ingest_bronze` (cron, UTC) |
-| `SALES_PIPELINE_SCHEDULE_ERP` | `0 3 * * *` | when it runs `ingest_erp` (cron, UTC: daily at 03:00) |
 
 ## Project layout
 
