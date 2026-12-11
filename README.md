@@ -54,7 +54,7 @@ uv run build-erp
 
 ## Infrastructure
 
-`docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container. It also runs the producer that feeds the lake (below): download the dataset first.
+`docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container, which also makes `landing` a buffer rather than an archive: its objects expire after `LANDING_RETENTION_DAYS` (default 7; bronze keeps the history). It also runs the producer that feeds the lake (below): download the dataset first.
 
 ```bash
 docker compose up -d       # start (from the host or from the devcontainer)

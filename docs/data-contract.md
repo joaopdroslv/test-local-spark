@@ -58,8 +58,9 @@ Example (one line, wrapped here):
   `event_time` order, except re-sent batches and late events (below).
 - **Latency.** An event lands at most one flush interval after its `event_time` (plus the
   upload time; more only if building a batch takes longer than the interval), except late events.
-- **Retention.** Landing objects expire after some days (TODO 5.8): bronze must ingest them
-  before that.
+- **Retention.** Landing objects expire `LANDING_RETENTION_DAYS` (default 7) days after they
+  were written, rounded up to the next midnight UTC (a lifecycle rule on the bucket, TODO 5.8;
+  each object's `x-amz-expiration` header says when): bronze must ingest them before that.
 
 ## Known data issues
 
@@ -81,7 +82,8 @@ From the source (profile of TODO 4.2, Oct-Dec 2019, 177,493,621 rows):
 - **Bot-like activity and skew:** the top user has 61,845 events, the top session 5,065; the
   top product is in 1.0% of all events.
 
-Injected on purpose by the producer (TODO 5.7), each at a configurable rate:
+Planned, not injected yet (TODO 5.7, deferred): issues added on purpose by the producer, each at a
+configurable rate:
 
 - **Re-sent batches** (duplicates with the same `event_id`s).
 - **Late events:** an `event_time` well before the batch's `sent_at`.

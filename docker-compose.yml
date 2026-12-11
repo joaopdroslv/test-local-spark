@@ -38,7 +38,8 @@ services:
       start_period: 5s
     restart: unless-stopped
 
-  # One-shot: creates the buckets (no-op when they exist), lists them, then exits
+  # One-shot: creates the buckets (no-op when they exist), sets landing's lifecycle rule,
+  # lists them, then exits. A failure stops the producer from starting (it depends on this)
   storage-init:
     image: amazon/aws-cli:2.43.2
     environment:
@@ -48,7 +49,18 @@ services:
       AWS_ENDPOINT_URL: http://rustfs:9000
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - for bucket in landing bronze silver gold; do aws s3 mb s3://$$bucket 2>/dev/null || true; done; aws s3 ls
+      - |
+        for bucket in landing bronze silver gold; do aws s3 mb s3://$$bucket 2>/dev/null || true; done
+        set -e
+        # landing is a buffer, not an archive: bronze keeps the history (Step 6). Objects
+        # expire LANDING_RETENTION_DAYS after they were written (rounded up to the next
+        # midnight UTC, as on AWS S3), so a producer left running can't fill the disk.
+        # Replaces any previous rule: changing the variable takes effect on the next `up`
+        aws s3api put-bucket-lifecycle-configuration --bucket landing --lifecycle-configuration \
+          '{"Rules": [{"ID": "expire-landing", "Status": "Enabled", "Filter": {"Prefix": ""},
+            "Expiration": {"Days": ${LANDING_RETENTION_DAYS:-7}}}]}'
+        aws s3api get-bucket-lifecycle-configuration --bucket landing --output text
+        aws s3 ls
     depends_on:
       rustfs:
         condition: service_healthy
