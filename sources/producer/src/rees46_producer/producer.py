@@ -90,6 +90,11 @@ def parse_source_time(text: str) -> datetime:
 def read_source(source_dir: Path, start: Position) -> Iterator[SourceRow]:
     """The source rows after `start`, file after file, lazily (a month is ~6-9 GB of text)."""
     files = source_files(source_dir)
+    if not files:
+        # An error, not "nothing to replay": run before the download (or with a wrong mount),
+        # the producer would otherwise exit 0 and stay stopped. Failing, it gets restarted
+        # (restart: on-failure) until the files are there
+        raise FileNotFoundError(f"No *{SOURCE_SUFFIX} files in {source_dir}: download them first")
     names = [path.name for path in files]
     if start.file is not None and start.file not in names:
         raise FileNotFoundError(f"{start.file} (the saved position) is not in {source_dir}")

@@ -122,6 +122,13 @@ def test_read_source_rejects_a_position_in_a_missing_file(tmp_path):
         list(read_source(tmp_path, Position("2019-Sep.csv.gz", 3)))
 
 
+def test_read_source_fails_without_source_files(tmp_path):
+    (tmp_path / "2019-Oct.csv.gz.part").touch()  # a download in progress doesn't count
+
+    with pytest.raises(FileNotFoundError, match="download them first"):
+        list(read_source(tmp_path, Position()))
+
+
 def test_to_event_follows_the_contract():
     fields = DEFAULT_ROW | {"category_code": "", "brand": "", "price": "130.70", "user_session": ""}
     row = SourceRow("2019-Oct.csv.gz", 17, SOURCE_START, fields)
