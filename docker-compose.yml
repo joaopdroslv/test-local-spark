@@ -53,8 +53,42 @@ services:
       rustfs:
         condition: service_healthy
 
+  # The simulated source system: replays the REES46 files into s3://landing/events/ as live
+  # events (sources/producer). Speed and batch interval from the environment or a .env file,
+  # e.g. PRODUCER_SPEEDUP=60 docker compose up -d producer
+  producer:
+    build:
+      context: . # the repo root: the uv workspace's lock is there (see .dockerignore)
+      dockerfile: sources/producer/Dockerfile
+    image: sales-pipeline-producer:local
+    environment:
+      PRODUCER_SPEEDUP: ${PRODUCER_SPEEDUP:-1}
+      PRODUCER_FLUSH_INTERVAL_SECONDS: ${PRODUCER_FLUSH_INTERVAL_SECONDS:-60}
+      PRODUCER_LOG_LEVEL: ${PRODUCER_LOG_LEVEL:-INFO}
+      PRODUCER_SOURCE_DIR: /source
+      PRODUCER_STATE_PATH: /state/state.json
+      PRODUCER_LAKE_ENDPOINT: http://rustfs:9000
+      PRODUCER_LAKE_ACCESS_KEY: ${SALES_PIPELINE_LAKE_ACCESS_KEY:-sales-pipeline}
+      PRODUCER_LAKE_SECRET_KEY: ${SALES_PIPELINE_LAKE_SECRET_KEY:-sales-pipeline-secret}
+    volumes:
+      # The downloaded source files, read-only. A host path (the Docker daemon runs on the
+      # host): LOCAL_WORKSPACE_FOLDER in the devcontainer, this folder elsewhere
+      - type: bind
+        source: ${LOCAL_WORKSPACE_FOLDER:-.}/data/source/rees46
+        target: /source
+        read_only: true
+      # Its position (file, line, batch counter): survives restarts and recreations
+      - producer-state:/state
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully # the landing bucket exists
+    # Restarted after a crash (e.g. the lake was down), not after a clean exit: it exits 0
+    # when the source is exhausted, and unless-stopped would start it again in a loop
+    restart: on-failure
+
 volumes:
   lake-data:
+  producer-state:
 
 networks:
   default:

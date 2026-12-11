@@ -1,0 +1,9 @@
+# Build context of the images built from the repo root (sources/producer/Dockerfile): only
+# what they need is sent to the Docker daemon. Above all not data/ (GBs of source files).
+# An allowlist: everything is ignored, except the lines starting with "!".
+*
+!pyproject.toml
+!uv.lock
+!sources/producer/pyproject.toml
+!sources/producer/src/
+**/__pycache__

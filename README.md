@@ -54,7 +54,7 @@ uv run build-erp
 
 ## Infrastructure
 
-`docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container.
+`docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container. It also runs the producer that feeds the lake (below): download the dataset first.
 
 ```bash
 docker compose up -d       # start (from the host or from the devcontainer)
@@ -80,12 +80,25 @@ uv run python -m sales_pipeline.jobs.check_lake    # write, list, read back and 
 
 The producer plays the source system: it reads the downloaded files in time order and, every `PRODUCER_FLUSH_INTERVAL_SECONDS`, writes the events that are due as one gzipped JSON Lines object to `s3://landing/events/date=.../hour=.../` (what it delivers is the [data contract](docs/data-contract.md)). Their timestamps are shifted so the replay starts now; `PRODUCER_SPEEDUP` makes it faster than real time.
 
+In the stack it runs as the `producer` service, started by `docker compose up -d` at real time:
+
+```bash
+docker compose logs -f producer                    # one line per batch
+docker compose stop producer                       # pause; `start` continues where it was
+PRODUCER_SPEEDUP=60 docker compose up -d producer  # recreate it at another speed (or set it in a .env file)
+docker compose up -d --build producer              # after changing its code
+```
+
+It runs from its own small image (`sources/producer/Dockerfile`: Python and boto3, no Spark), reads the downloaded files through a read-only mount, and keeps its position in the `producer-state` volume (`docker compose down -v` deletes it with the lake data, so the replay starts over). If it crashes (e.g. the lake is down) Docker restarts it; once the source is exhausted it exits and stays stopped.
+
+It also runs outside Docker:
+
 ```bash
 uv run rees46-producer                          # real time: 3 months of events
 PRODUCER_SPEEDUP=60 uv run rees46-producer      # one source hour per minute
 ```
 
-It remembers how far it got in `data/producer/state.json`, so stopping it (Ctrl+C, `docker stop`) and starting it again continues where it was; delete that file to replay from the beginning. It exits when the source is exhausted. No Spark involved: it is a plain Python process, a package of its own (`sources/producer/`), with its own settings:
+There it remembers how far it got in `data/producer/state.json`, so stopping it (Ctrl+C) and starting it again continues where it was; delete that file to replay from the beginning. It exits when the source is exhausted. No Spark involved: it is a plain Python process, a package of its own (`sources/producer/`), with its own settings:
 
 | Variable | Default | What |
 |---|---|---|
