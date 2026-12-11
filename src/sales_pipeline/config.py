@@ -70,6 +70,16 @@ class Settings:
         """The simulated ERP database (SQLite file): another source system."""
         return f"{self.data_dir}/source/erp/erp.db"
 
+    @property
+    def landing_events_uri(self) -> str:
+        """Where the producer delivers the events (docs/data-contract.md)."""
+        return self.lake_uri("landing", "events")
+
+    @property
+    def bronze_events_uri(self) -> str:
+        """The bronze events table (Parquet, partitioned by `_landing_date`)."""
+        return self.lake_uri("bronze", "events")
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])

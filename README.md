@@ -6,7 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. Next: the pipeline itself, bronze / silver / gold (Step 6).
+The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table. Next: the ERP into bronze, then silver and gold.
 
 ## Setup
 
@@ -124,6 +124,17 @@ There it remembers how far it got in `data/producer/state.json`, so stopping it 
 | `PRODUCER_LAKE_ACCESS_KEY` / `PRODUCER_LAKE_SECRET_KEY` | the local RustFS ones | lake credentials |
 | `PRODUCER_LOG_LEVEL` | `INFO` | log level |
 
+## The pipeline
+
+The lake has one bucket per layer. So far the pipeline fills the first one:
+
+```bash
+uv run python -m sales_pipeline.jobs.ingest_bronze             # landing -> bronze (today and yesterday)
+uv run python -m sales_pipeline.jobs.ingest_bronze --days 7    # catch up on a week (landing keeps 7 days)
+```
+
+**Bronze** (`s3a://bronze/events/`, Parquet, one partition per arrival day) keeps every line that arrived in `landing`, valid or not: the event's fields parsed with the contract's schema, the raw line as received (`_raw`), a `_is_corrupt` flag, and where and when it came from. Running it again rewrites the days it reads, so it never duplicates rows; days that already expired from `landing` stay in bronze.
+
 ## Configuration
 
 Settings come from environment variables (see `src/sales_pipeline/config.py`); the defaults work out of the box in the devcontainer.
@@ -144,7 +155,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 
 ```
 src/sales_pipeline/  the pipeline (the data platform):
-  jobs/          entrypoints (profile_source, check_lake): arguments, Spark session, reads and writes
+  jobs/          entrypoints (ingest_bronze, profile_source, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
   config.py      settings from environment variables

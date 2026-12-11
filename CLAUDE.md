@@ -85,6 +85,10 @@ uv run ruff check .                                # lint
 uv run ruff format .                               # format
 uv run pytest                                      # tests (need Java 17+: devcontainer, or the container below)
 
+uv run python -m sales_pipeline.jobs.ingest_bronze [--days N] [--input URI] [--output URI]
+                                                   # landing events -> s3a://bronze/events (Parquet, by
+                                                   # _landing_date); re-reads the last N arrival days (2),
+                                                   # rewriting only their partitions: idempotent
 uv run python -m sales_pipeline.jobs.check_lake    # smoke test: Spark writes/lists/reads/deletes on the lake
 uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
                                                    # REES46 Oct-Dec 2019 (.csv.gz, ~7.6 GB) -> data/source/rees46/
@@ -143,6 +147,11 @@ Tooling notes:
   - S3 has no folders: deleting the last object under a prefix makes S3A leave an empty directory marker (`prefix/`) for the parent. Temporary data goes directly under the bucket root.
   - With the default committer, every output file is "renamed" (copy + delete) at commit: write time grows with the file count (1 file 5.4s, 16 files 20.0s). Mind the number of output files; the magic committer is TODO 9.7.
   - `python -m sales_pipeline.jobs.check_lake` is the end-to-end smoke test of the whole lake setup.
+- Verified while building bronze (6.1):
+  - Reading a `key=value` folder tree (`landing/events/date=.../hour=...`) adds the keys as typed columns (`date` date, `hour` int) with any file source, text included; a filter on them prunes folders before any file is opened.
+  - `from_json` with `PERMISSIVE` never drops a line: broken JSON gives all-null fields, a value of the wrong type nulls only that field, an empty line gives a null struct. Add a `_corrupt_record` string field to the schema to know which lines failed (Spark's default `columnNameOfCorruptRecord`). It coerces `"12,50"` into `1250.00` like the JSON reader, unflagged.
+  - `mode("overwrite")` on a partitioned table deletes the **whole** table unless `partitionOverwriteMode` is `dynamic` (then only the partitions written are replaced). Works on S3A with the default committer.
+  - A missing input path fails when the DataFrame is created (not lazily): `AnalysisException` with `getCondition() == "PATH_NOT_FOUND"`, also for an S3 prefix with no objects.
 - Transformations are pure functions (`DataFrame -> DataFrame`) in `transforms/`, with all I/O kept in the jobs.
 - Jobs get their session from `sales_pipeline.spark.build_spark(app_name)`; never build a `SparkSession` or call `.master()` in job code. The master comes from `SALES_PIPELINE_SPARK_MASTER`, `spark-submit --master`, or Spark's `local[*]` default.
 
@@ -165,8 +174,9 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 - Test transforms with tiny hand-built DataFrames that state the case being tested; declare the expected schema as a DDL string (`"id int, value string"`) so types are exact.
 - Input builders: a fixture builds the input DataFrame from partial dicts over a plausible default row, so each test only writes the fields its case is about (e.g. `make_raw(*overrides)` over `DEFAULT_EVENT` in `tests/transforms/test_source_profile.py`).
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
+- A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -194,7 +204,9 @@ _Update this section as steps are completed._
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-**Next:** Step 6, starting with bronze (6.1: the landing events into Parquet). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job: `profile_source` and `check_lake` are the pipeline's Spark jobs.
+Step 6 so far: bronze (6.1, `jobs/ingest_bronze.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept).
+
+**Next:** 6.1b, the ERP into bronze (daily JDBC snapshots). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
 
 **Layout:**
 ```
@@ -210,7 +222,7 @@ docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data)
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
                          and credentials (secret excluded from repr); dataset paths (rees46_dir,
-                         erp_db_path)
+                         erp_db_path); lake tables (landing_events_uri, bronze_events_uri)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
   sources.py             read_rees46(): the source .csv.gz files as text + `file` (shared by the jobs)
@@ -223,10 +235,14 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            read back (exceptAll both ways), delete
     profile_source.py      profile of data/source/rees46/*.csv.gz: reads once, repartition + persist
                            (DISK_ONLY), then show()s the source_profile tables
+    ingest_bronze.py       landing -> bronze: read_landing (text, last N arrival days), to_bronze,
+                           write_bronze (one file per day, dynamic partition overwrite)
   transforms/            pure functions DataFrame -> DataFrame
     source_profile.py      profiling of the raw REES46 events: parse_events (try_* casts), file_summary,
                            time_order, column_profile (nulls / invalid / approx distinct),
                            duplicate_rows, price_stats, top_values
+    bronze.py              to_bronze: landing lines -> contract fields (from_json, PERMISSIVE) + _raw,
+                           _is_corrupt, _source_file, _landing_date / _landing_hour, _ingested_at
   quality/               data quality checks (empty until Step 6)
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC)
@@ -237,6 +253,10 @@ tests/                 pytest suite
                          JSON reads exactly with it; a batch written by the producer too
   transforms/
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
+    test_bronze.py           valid, broken, wrong-type, unknown-field, comma-price and empty lines
+  jobs/
+    test_ingest_bronze.py    the job's I/O on local folders: day window of read_landing, empty landing,
+                             write_bronze replacing only the days it writes
 sources/               the simulated source systems: outside the data platform, separate packages of
                        the uv workspace, never importing sales_pipeline (the contract is the link)
   producer/              `rees46-producer` (boto3, no pyspark), console script `rees46-producer`
@@ -310,3 +330,4 @@ Append one line per decision (date, what, why).
 - 2026-12-11: Producer as a compose service (5.6). Image from the repo root (the workspace's `uv.lock` is there) with an allowlist `.dockerignore` (context: 552 bytes instead of the 7.6 GB `data/`); two stages, so the final image has the venv (38 MB, boto3) but not uv (41 MB); non-root user. Only the producer's own `pyproject.toml` is needed: `uv sync --frozen --package` reads the lock without the other members' files (checked). `restart: on-failure` (it exits 0 when the source is done) and `depends_on: storage-init: service_completed_successfully`. Starts with `docker compose up -d` like the rest of the stack, at real time by default. Verified: stop / start resume from the volume; with RustFS stopped, boto3 retried ~30 s, the process died (exit 1), Docker restarted it, and it resumed once the lake was back; read back by Spark: 1,245,594 events, `event_id`s contiguous, no duplicate, latency <= the interval.
 - 2026-12-11: 5.7 (injected data issues: re-sent batches, late events, malformed values) deferred by the maintainer: it only pays off once bronze / silver exist to face them; back to it before Step 8. The contract marks those issues as planned.
 - 2026-12-11: Landing retention (5.8) as an S3 lifecycle rule set by `storage-init` (expire after `LANDING_RETENTION_DAYS`, default 7), not a cleanup job: the store does it, like on AWS. landing is a buffer; bronze keeps the history. Verified that RustFS 1.0.6 applies it (a past-date rule deleted its objects in ~15 s; the 7-day rule shows in each object's `x-amz-expiration`).
+- 2026-12-11: Bronze (6.1) partitioned by **arrival day** (`_landing_date`), not ingestion date: re-running a day rewrites its partition (dynamic overwrite) instead of appending a copy, so the job is idempotent without tracking which files it has seen. Each run re-reads the last `--days` (2) arrival days of landing: simple, never misses a late or around-midnight batch, and cheap at real time (~1.4M events/day); file tracking is Step 8. Landing read as **text + `from_json`** rather than the JSON reader, to keep every raw line (`_raw`) and flag `_is_corrupt` while parsing the contract's fields best-effort; bronze judges nothing (quality checks are 6.4).
