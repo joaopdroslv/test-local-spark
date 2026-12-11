@@ -108,11 +108,15 @@ uv run rees46-producer                             # replay the source into s3:/
                                                    # resumes from data/producer/state.json; delete it to restart)
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets + producer
+                                                   # + scheduler (bronze every 5 min, ERP daily 03:00 UTC)
 docker compose up -d storage-init                  # the lake only (RustFS + buckets), no producer
 docker compose up -d --build producer              # rebuild the producer's image after changing sources/producer
 PRODUCER_SPEEDUP=60 docker compose up -d producer  # (re)create it at another speed (also: .env file)
 docker compose stop producer                       # pause the replay (position kept in volume producer-state)
 docker compose logs -f producer                    # one line per batch
+docker compose logs -f scheduler                   # job runs (start, exit code, duration) + their logs
+SALES_PIPELINE_SCHEDULE_BRONZE='* * * * *' docker compose up -d scheduler   # another cron (UTC)
+uv run python -m sales_pipeline.orchestration.scheduler   # the same scheduler outside Docker
 docker compose down                                # stop (volumes kept; add -v to wipe the lake AND the position)
 ```
 
@@ -182,7 +186,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -210,7 +214,7 @@ _Update this section as steps are completed._
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-Step 6 so far: bronze (6.1, `jobs/ingest_bronze.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept) and the ERP's daily snapshots in bronze (6.1b, `jobs/ingest_erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`).
+Step 6 so far: bronze (6.1, `jobs/ingest_bronze.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept) and the ERP's daily snapshots in bronze (6.1b, `jobs/ingest_erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`), both run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5).
 
 **Next:** 6.2, silver events (types, the ERP's product category, dedup). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
 
@@ -223,7 +227,9 @@ docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data)
                        (buckets landing / bronze / silver / gold; lifecycle rule: landing objects expire
                        after LANDING_RETENTION_DAYS, default 7) + producer (image built from
                        sources/producer/Dockerfile; source files bind-mounted read-only, named volume
-                       producer-state; restart on-failure); subnet 172.30.215.0/24
+                       producer-state; restart on-failure) + scheduler (the devcontainer image, repo
+                       mounted read-only, venv in volume scheduler-venv, mem_limit 6g, stop_grace_period
+                       2m); subnet 172.30.215.0/24
 .dockerignore          allowlist for images built from the repo root (only the producer's files; never data/)
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
@@ -254,6 +260,11 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            duplicate_rows, price_stats, top_values
     bronze.py              to_bronze: landing lines -> contract fields (from_json, PERMISSIVE) + _raw,
                            _is_corrupt, _source_file, _landing_date / _landing_hour, _ingested_at
+  orchestration/         running the jobs on a cadence (APScheduler; the compose service `scheduler`)
+    jobs.py                what runs and when: scheduled_jobs(settings) -> {job: cron} (ingest_erp,
+                           ingest_bronze); run_job (a job as a subprocess, logs exit code + duration)
+    scheduler.py           build_scheduler({job: cron}): CronTrigger.from_crontab (UTC), also at
+                           startup; one at a time, max_instances=1, coalesce; main() with SIGTERM
   quality/               data quality checks (empty until Step 6)
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC jar)
@@ -269,6 +280,10 @@ tests/                 pytest suite
   transforms/
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
     test_bronze.py           valid, broken, wrong-type, unknown-field, comma-price and empty lines
+  orchestration/
+    test_jobs.py             the jobs and their cron from Settings; run_job's command and exit code
+    test_scheduler.py        next fire time of each cron, run at startup, overlap rules, a wrong cron
+                             fails at startup (the scheduler isn't started)
   jobs/
     test_ingest_bronze.py    read_landing on local folders: the day window, an empty landing
 sources/               the simulated source systems: outside the data platform, separate packages of
@@ -346,3 +361,5 @@ Append one line per decision (date, what, why).
 - 2026-12-11: Landing retention (5.8) as an S3 lifecycle rule set by `storage-init` (expire after `LANDING_RETENTION_DAYS`, default 7), not a cleanup job: the store does it, like on AWS. landing is a buffer; bronze keeps the history. Verified that RustFS 1.0.6 applies it (a past-date rule deleted its objects in ~15 s; the 7-day rule shows in each object's `x-amz-expiration`).
 - 2026-12-11: Bronze (6.1) partitioned by **arrival day** (`_landing_date`), not ingestion date: re-running a day rewrites its partition (dynamic overwrite) instead of appending a copy, so the job is idempotent without tracking which files it has seen. Each run re-reads the last `--days` (2) arrival days of landing: simple, never misses a late or around-midnight batch, and cheap at real time (~1.4M events/day); file tracking is Step 8. Landing read as **text + `from_json`** rather than the JSON reader, to keep every raw line (`_raw`) and flag `_is_corrupt` while parsing the contract's fields best-effort; bronze judges nothing (quality checks are 6.4).
 - 2026-12-11: ERP into bronze (6.1b): one reader for every table (`sources.read_erp_table`), a full snapshot per table per day under `_snapshot_date` (idempotent per day, every day kept), the connection read-only (`open_mode=1`). Ids read as `bigint` through `customSchema` (they arrive as `decimal(20,0)` otherwise). `products` read in 4 partitions to learn the partitioned JDBC read, though at 240K rows from a local file it makes no real difference (~11 s for the table, write included). The dynamic-partition-overwrite write is now one helper for both bronze jobs (`lake.overwrite_partitions`).
+- 2026-12-11: Scheduler pulled forward from 10.5 to 6.1c (maintainer's call: see bronze and the ERP ingest run on their own before silver), in a reduced form: APScheduler in a compose service that reuses the devcontainer image with the repo mounted read-only, each job a subprocess with local Spark, one at a time. Rework accepted for 10.5 (cluster, `spark-submit`). `stop_grace_period: 2m` so `docker compose stop` lets a running job finish instead of killing it mid-commit (verified: exit 137 before, 0 after).
+- 2026-12-11: The scheduler's timing is cron expressions (maintainer's preference: one string reads at a glance), `SALES_PIPELINE_SCHEDULE_BRONZE` (`*/5 * * * *`) and `SALES_PIPELINE_SCHEDULE_ERP` (`0 3 * * *`, UTC), read by APScheduler's `CronTrigger.from_crontab`; and its code is split in `orchestration/jobs.py` (which jobs, when, how one runs) and `orchestration/scheduler.py` (the scheduler and its rules). A `jobs.py` next to the `jobs/` package would clash, hence the `orchestration` package.

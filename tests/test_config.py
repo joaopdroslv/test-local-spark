@@ -27,18 +27,22 @@ def test_defaults_work_in_the_devcontainer(clean_env):
     assert settings.lake_endpoint == "http://host.docker.internal:9100"
     assert settings.lake_access_key == "sales-pipeline"
     assert settings.lake_secret_key == "sales-pipeline-secret"
+    assert settings.schedule_bronze == "*/5 * * * *"
+    assert settings.schedule_erp == "0 3 * * *"
 
 
 def test_environment_overrides_defaults(clean_env):
     clean_env.setenv("SALES_PIPELINE_LAKE_ENDPOINT", "http://rustfs:9000/")
     clean_env.setenv("SALES_PIPELINE_LAKE_SECRET_KEY", "s3cr3t")
     clean_env.setenv("SALES_PIPELINE_SPARK_MASTER", "local[2]")
+    clean_env.setenv("SALES_PIPELINE_SCHEDULE_BRONZE", "* * * * *")
 
     settings = load_settings()
 
     assert settings.lake_endpoint == "http://rustfs:9000"  # trailing slash removed
     assert settings.lake_secret_key == "s3cr3t"
     assert settings.spark_master == "local[2]"
+    assert settings.schedule_bronze == "* * * * *"
 
 
 def test_lake_uri_builds_s3a_paths(clean_env):

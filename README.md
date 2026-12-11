@@ -6,7 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table. The ERP's tables are snapshotted into bronze too. Next: silver and gold.
+The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table. The ERP's tables are snapshotted into bronze too, and a scheduler service runs both on a cadence. Next: silver and gold.
 
 ## Setup
 
@@ -23,8 +23,9 @@ From zero to events arriving in the lake, in the devcontainer:
 ```bash
 uv run python scripts/download_rees46.py   # once: the source files (~7.6 GB)
 uv run build-erp                           # once: the simulated ERP database (~10 min; needed from Step 6)
-docker compose up -d                       # the lake (RustFS + buckets) and the producer
+docker compose up -d                       # the lake (RustFS + buckets), the producer and the scheduler
 docker compose logs -f producer            # a batch of events lands every minute
+docker compose logs -f scheduler           # bronze is refreshed every 5 minutes, the ERP daily
 ```
 
 The lake's console (http://localhost:9101, user `sales-pipeline`, password `sales-pipeline-secret`) shows the batches under `landing/events/`. `docker compose stop` pauses everything; `up -d` again continues where the replay was.
@@ -67,7 +68,7 @@ uv run build-erp
 
 ## Infrastructure
 
-`docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container, which also makes `landing` a buffer rather than an archive: its objects expire after `LANDING_RETENTION_DAYS` (default 7; bronze keeps the history). It also runs the producer that feeds the lake (below): download the dataset first.
+`docker-compose.yml` runs the local data lake: [RustFS](https://github.com/rustfs/rustfs), an S3-compatible object store, with one bucket per layer (`landing`, `bronze`, `silver`, `gold`), created on start by a one-shot `storage-init` container, which also makes `landing` a buffer rather than an archive: its objects expire after `LANDING_RETENTION_DAYS` (default 7; bronze keeps the history). It also runs the producer that feeds the lake (below; download the dataset first) and the scheduler that runs the pipeline's jobs (see "The pipeline").
 
 ```bash
 docker compose up -d                # start (from the host or from the devcontainer)
@@ -134,6 +135,8 @@ uv run python -m sales_pipeline.jobs.ingest_bronze --days 7    # catch up on a w
 uv run python -m sales_pipeline.jobs.ingest_erp                # today's snapshot of the ERP (needs build-erp)
 ```
 
+In the stack, the `scheduler` service runs them on its own: `ingest_bronze` every 5 minutes and `ingest_erp` every day at 03:00 UTC, both also right after `docker compose up -d`. The timing is a cron expression per job (in UTC), changed with `SALES_PIPELINE_SCHEDULE_BRONZE` / `SALES_PIPELINE_SCHEDULE_ERP`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze` bucket of the console. To see it go faster, `SALES_PIPELINE_SCHEDULE_BRONZE='* * * * *' PRODUCER_SPEEDUP=60 docker compose up -d` (every minute). The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
+
 **Bronze** (`s3a://bronze/events/`, Parquet, one partition per arrival day) keeps every line that arrived in `landing`, valid or not: the event's fields parsed with the contract's schema, the raw line as received (`_raw`), a `_is_corrupt` flag, and where and when it came from. Running it again rewrites the days it reads, so it never duplicates rows; days that already expired from `landing` stay in bronze.
 
 The **ERP** is pulled, not pushed: `ingest_erp` reads its four tables straight from the SQLite file (read-only, through JDBC) and keeps one full snapshot per day under `s3a://bronze/erp/<table>/_snapshot_date=.../`, so the lake can tell what a product cost on any past day.
@@ -153,6 +156,8 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 | `SALES_PIPELINE_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API of the lake; `http://rustfs:9000` from containers on the compose network |
 | `SALES_PIPELINE_LAKE_ACCESS_KEY` | `sales-pipeline` | lake credentials (local RustFS defaults) |
 | `SALES_PIPELINE_LAKE_SECRET_KEY` | `sales-pipeline-secret` | never shown when settings are logged or printed |
+| `SALES_PIPELINE_SCHEDULE_BRONZE` | `*/5 * * * *` | when the scheduler runs `ingest_bronze` (cron, UTC) |
+| `SALES_PIPELINE_SCHEDULE_ERP` | `0 3 * * *` | when it runs `ingest_erp` (cron, UTC: daily at 03:00) |
 
 ## Project layout
 
@@ -161,6 +166,7 @@ src/sales_pipeline/  the pipeline (the data platform):
   jobs/          entrypoints (ingest_bronze, ingest_erp, profile_source, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
+  orchestration/ runs the jobs on a cadence: jobs.py (which, how often), scheduler.py (APScheduler)
   config.py      settings from environment variables
   spark.py       SparkSession factory
   schemas.py     explicit schemas of the datasets

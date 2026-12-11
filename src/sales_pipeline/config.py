@@ -16,6 +16,9 @@ Every variable is prefixed with SALES_PIPELINE_ to avoid clashing with other too
     SALES_PIPELINE_LAKE_ENDPOINT   S3 API of the lake (default: http://host.docker.internal:9100)
     SALES_PIPELINE_LAKE_ACCESS_KEY lake credentials (default: the local RustFS ones of
     SALES_PIPELINE_LAKE_SECRET_KEY   docker-compose.yml, which reads the same two variables)
+    SALES_PIPELINE_SCHEDULE_BRONZE when the scheduler runs ingest_bronze, a cron expression in UTC
+                                   (default: "*/5 * * * *", every 5 minutes)
+    SALES_PIPELINE_SCHEDULE_ERP    when it runs ingest_erp (default: "0 3 * * *", daily at 03:00)
 
 Paths are plain strings, not pathlib.Path: from Step 5 on they become object storage
 URIs (s3a://bucket/...), which Path cannot represent.
@@ -59,6 +62,9 @@ class Settings:
     lake_access_key: str
     # repr=False: a logged or printed Settings must never show the secret
     lake_secret_key: str = field(repr=False)
+    # When the scheduled jobs run: cron expressions, UTC (sales_pipeline/orchestration/jobs.py)
+    schedule_bronze: str = "*/5 * * * *"
+    schedule_erp: str = "0 3 * * *"
 
     @property
     def rees46_dir(self) -> str:
@@ -106,4 +112,6 @@ def load_settings() -> Settings:
         lake_endpoint=_env("LAKE_ENDPOINT", DEFAULT_LAKE_ENDPOINT).rstrip("/"),
         lake_access_key=_env("LAKE_ACCESS_KEY", "sales-pipeline"),
         lake_secret_key=_env("LAKE_SECRET_KEY", "sales-pipeline-secret"),
+        schedule_bronze=_env("SCHEDULE_BRONZE", "*/5 * * * *"),
+        schedule_erp=_env("SCHEDULE_ERP", "0 3 * * *"),
     )

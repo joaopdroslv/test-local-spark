@@ -98,9 +98,53 @@ services:
     # when the source is exhausted, and unless-stopped would start it again in a loop
     restart: on-failure
 
+  # Runs the pipeline's jobs on a cadence (src/sales_pipeline/orchestration/, APScheduler):
+  # ingest_bronze every few minutes, ingest_erp daily, each also once at startup. An early,
+  # reduced version of TODO 10.5: it reuses the devcontainer's image (Java 21 + the s3a and
+  # SQLite JDBC jars) and runs the code of this folder, mounted read-only, with Spark in
+  # local mode inside the container. Code changes take effect on the next run of a job;
+  # dependency changes on `docker compose restart scheduler`.
+  scheduler:
+    build: .devcontainer
+    image: sales-pipeline-dev:local
+    working_dir: /workspace
+    environment:
+      UV_PROJECT_ENVIRONMENT: /venv # in the volume below: dependencies installed once
+      UV_LINK_MODE: copy
+      SALES_PIPELINE_LAKE_ENDPOINT: http://rustfs:9000
+      SALES_PIPELINE_LAKE_ACCESS_KEY: ${SALES_PIPELINE_LAKE_ACCESS_KEY:-sales-pipeline}
+      SALES_PIPELINE_LAKE_SECRET_KEY: ${SALES_PIPELINE_LAKE_SECRET_KEY:-sales-pipeline-secret}
+      # When each job runs, cron in UTC (defaults: every 5 minutes / daily at 03:00)
+      SALES_PIPELINE_SCHEDULE_BRONZE: ${SALES_PIPELINE_SCHEDULE_BRONZE:-*/5 * * * *}
+      SALES_PIPELINE_SCHEDULE_ERP: ${SALES_PIPELINE_SCHEDULE_ERP:-0 3 * * *}
+      # Spark's console progress bars are for a terminal, noise in `docker compose logs`
+      PYSPARK_SUBMIT_ARGS: --conf spark.ui.showConsoleProgress=false pyspark-shell
+    volumes:
+      # The repo (code, uv.lock, data/source/erp/erp.db), read-only. A host path, like the
+      # producer's source files: LOCAL_WORKSPACE_FOLDER in the devcontainer
+      - type: bind
+        source: ${LOCAL_WORKSPACE_FOLDER:-.}
+        target: /workspace
+        read_only: true
+      - scheduler-venv:/venv
+    # Install the pipeline's pinned dependencies (no dev ones; a no-op once the volume has
+    # them), then hand PID 1 to the scheduler, so docker stop's SIGTERM reaches it
+    command: ["bash", "-c", "uv sync --frozen --no-dev -q && exec /venv/bin/python -m sales_pipeline.orchestration.scheduler"]
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # On docker stop the scheduler lets the running job finish (a bronze run takes ~30 s):
+    # killed mid-commit, a job could leave the day's partition half replaced until its next run
+    stop_grace_period: 2m
+    # Spark in local mode takes a 4 GB driver heap: cap the container so a job can't starve
+    # the host (a 2026-12-10 lesson: Docker Desktop's VM filled the Windows host's memory)
+    mem_limit: 6g
+
 volumes:
   lake-data:
   producer-state:
+  scheduler-venv:
 
 networks:
   default:
