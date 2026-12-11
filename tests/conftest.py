@@ -4,6 +4,7 @@ Starting a SparkSession takes seconds (it boots a JVM), so the whole test run sh
 session (scope="session"). Tests must therefore never change global state on it.
 """
 
+import glob
 from collections.abc import Iterator
 
 import pytest
@@ -11,6 +12,10 @@ from pyspark.sql import SparkSession
 
 from sales_pipeline.config import Settings
 from sales_pipeline.spark import build_spark
+
+# The SQLite JDBC driver baked into the devcontainer image, for the ERP reader's tests (the
+# s3a jars stay out: unit tests never touch the lake, and they slow the JVM's start)
+SQLITE_JDBC_JARS = ",".join(glob.glob("/opt/spark/extra-jars/sqlite-jdbc-*.jar"))
 
 
 @pytest.fixture(scope="session")
@@ -23,7 +28,7 @@ def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
         spark_master="local[1]",  # one core: deterministic task order, plenty for tiny data
         log_level="INFO",
         spark_log_level="ERROR",
-        spark_jars="",  # no s3a jars: faster startup, and unit tests never touch the lake
+        spark_jars=SQLITE_JDBC_JARS,
         # Unit tests never touch the lake; an unreachable endpoint makes any attempt fail fast
         lake_endpoint="http://lake.invalid:9000",
         lake_access_key="test",

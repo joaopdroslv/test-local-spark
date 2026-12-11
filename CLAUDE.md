@@ -89,6 +89,9 @@ uv run python -m sales_pipeline.jobs.ingest_bronze [--days N] [--input URI] [--o
                                                    # landing events -> s3a://bronze/events (Parquet, by
                                                    # _landing_date); re-reads the last N arrival days (2),
                                                    # rewriting only their partitions: idempotent
+uv run python -m sales_pipeline.jobs.ingest_erp [--input DB] [--output URI]
+                                                   # today's snapshot of the ERP's 4 tables (JDBC, read-only)
+                                                   # -> s3a://bronze/erp/<table>/_snapshot_date=...; idempotent
 uv run python -m sales_pipeline.jobs.check_lake    # smoke test: Spark writes/lists/reads/deletes on the lake
 uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
                                                    # REES46 Oct-Dec 2019 (.csv.gz, ~7.6 GB) -> data/source/rees46/
@@ -139,9 +142,12 @@ Tooling notes:
   - Memory: the whole profile (177M rows, `local[*]` with 16 cores, 4 GB driver heap) ran in 91 min with two task retries after `OutOfMemoryError` (exact-duplicate `groupBy` over all columns). Under Docker Desktop the WSL2 VM fills with page cache when reading tens of GB and can starve the Windows host: a first run without limits was killed for that; capping the container (`docker run --memory=8g`) fixed it.
 - JDBC with SQLite (verified in 4.4, sqlite-jdbc 3.54.1.0):
   - Spark 4's JDBC writer can't create SQLite tables: it checks whether the table exists by querying it and only accepts the failure as "not found" when the driver reports a standard SQLSTATE, which sqlite-jdbc doesn't, so it re-raises `no such table`. Create the schema with SQL first (`simulated_erp.database.create_database`), then write with `mode("append")`.
-  - Types: a column declared `INTEGER` is read as a 32-bit `int` (declare `BIGINT` for ids that may not fit); `NUMERIC(10,2)` is stored as a float but read as `decimal(10,2)` (exact for 2-decimal values); write timestamps as text.
+  - Types: a column declared `INTEGER` is read as a 32-bit `int` (declare `BIGINT` for ids that may not fit); `BIGINT` is read as `decimal(20,0)` (the driver reports it unsigned): set the JDBC option `customSchema` (`"product_id BIGINT, ..."`) to read it as `bigint`; `NUMERIC(10,2)` is stored as a float but read as `decimal(10,2)` (exact for 2-decimal values); write timestamps as text.
   - `coalesce(1)` before writing: SQLite takes a single writer. 250K rows wrote in ~6 s, on the Windows bind mount too.
   - Foreign keys are only enforced on connections that enable them (Spark's don't): check with `PRAGMA foreign_key_check` after loading.
+  - Read-only connection: property `open_mode` = `"1"` (SQLITE_OPEN_READONLY); a write then fails with `SQLITE_READONLY` (verified in 6.1b).
+  - Partitioned read (`column`, `lowerBound`, `upperBound`, `numPartitions`): Spark splits the value **range** into equal slices, one query each; the bounds filter nothing, and rows are balanced only if values are evenly spread (ERP products: 130K / 64K / 4K / 41K rows). Get the bounds with a `(SELECT count(*), min(..), max(..) FROM t) AS b` subquery; on an empty table min / max are NULL, and a query whose first column is an untyped NULL fails inside sqlite-jdbc ("column -1 out of bounds").
+  - The JDBC reader adds metadata to each field (e.g. its scale): compare schemas with chispa's `ignore_metadata=True`.
 - Lake access (`s3a://`, verified on RustFS in 5.4): all `fs.s3a.*` options are set by `build_spark()` from `Settings` (`s3a_options()`); paths come from `Settings.lake_uri(bucket, ...)`; list / delete files with `sales_pipeline.lake` (Hadoop FileSystem through py4j). Gotchas:
   - `spark.jars` globs are only half supported (classpath yes, `addJar` no: "Jar ... not found"), so `build_spark()` expands them itself (`expand_jars()`).
   - S3 has no folders: deleting the last object under a prefix makes S3A leave an empty directory marker (`prefix/`) for the parent. Temporary data goes directly under the bucket root.
@@ -170,13 +176,13 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 ## Test conventions
 
 - `pytest` + `chispa` (`assert_df_equality` shows which row/column differs). Config in `pyproject.toml` (`--import-mode=importlib`: tests import the installed package).
-- One `spark` fixture for the whole run (`tests/conftest.py`, scope `session`): built with `build_spark()` and **explicit** `Settings` (never the caller's env), `local[1]`, 1 shuffle partition, time zone UTC. Tests must not change global session state.
+- One `spark` fixture for the whole run (`tests/conftest.py`, scope `session`): built with `build_spark()` and **explicit** `Settings` (never the caller's env), `local[1]`, 1 shuffle partition, time zone UTC, and only the SQLite JDBC jar when the image has it (no s3a jars: unit tests never touch the lake). Tests must not change global session state.
 - Test transforms with tiny hand-built DataFrames that state the case being tested; declare the expected schema as a DDL string (`"id int, value string"`) so types are exact.
 - Input builders: a fixture builds the input DataFrame from partial dicts over a plausible default row, so each test only writes the fields its case is about (e.g. `make_raw(*overrides)` over `DEFAULT_EVENT` in `tests/transforms/test_source_profile.py`).
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -204,9 +210,9 @@ _Update this section as steps are completed._
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-Step 6 so far: bronze (6.1, `jobs/ingest_bronze.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept).
+Step 6 so far: bronze (6.1, `jobs/ingest_bronze.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept) and the ERP's daily snapshots in bronze (6.1b, `jobs/ingest_erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`).
 
-**Next:** 6.1b, the ERP into bronze (daily JDBC snapshots). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
+**Next:** 6.2, silver events (types, the ERP's product category, dedup). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
 
 **Layout:**
 ```
@@ -224,8 +230,11 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                          and credentials (secret excluded from repr); dataset paths (rees46_dir,
                          erp_db_path); lake tables (landing_events_uri, bronze_events_uri)
   logging_setup.py       configure_logging(): format + level of our Python logs
-  lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
-  sources.py             read_rees46(): the source .csv.gz files as text + `file` (shared by the jobs)
+  lake.py                overwrite_partitions() (Parquet, dynamic partition overwrite, one file per
+                         partition); list_files() / delete() on any Spark-readable URI (Hadoop FileSystem)
+  sources.py             read_rees46(): the source .csv.gz files as text + `file`; read_erp_table():
+                         an ERP table through JDBC, read-only, BIGINT ids via customSchema, `products`
+                         in 4 partitions (ERP_TABLES, ERP_BIGINT_COLUMNS, ERP_PARTITIONED_READS)
   schemas.py             explicit StructTypes: REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text);
                          LANDING_EVENT_SCHEMA (the landing events: docs/data-contract.md in code)
   spark.py               build_spark(app_name): SparkSession factory, no hardcoded master; adds the
@@ -236,7 +245,9 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     profile_source.py      profile of data/source/rees46/*.csv.gz: reads once, repartition + persist
                            (DISK_ONLY), then show()s the source_profile tables
     ingest_bronze.py       landing -> bronze: read_landing (text, last N arrival days), to_bronze,
-                           write_bronze (one file per day, dynamic partition overwrite)
+                           lake.overwrite_partitions by _landing_date
+    ingest_erp.py          the ERP's 4 tables -> bronze/erp/<table>, + _snapshot_date (today) and
+                           _ingested_at, lake.overwrite_partitions by _snapshot_date
   transforms/            pure functions DataFrame -> DataFrame
     source_profile.py      profiling of the raw REES46 events: parse_events (try_* casts), file_summary,
                            time_order, column_profile (nulls / invalid / approx distinct),
@@ -245,18 +256,21 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            _is_corrupt, _source_file, _landing_date / _landing_hour, _ingested_at
   quality/               data quality checks (empty until Step 6)
 tests/                 pytest suite
-  conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC)
+  conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC jar)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
   test_spark.py          expand_jars, s3a_options (pure Python)
+  test_lake.py           overwrite_partitions replaces only the partitions written; list_files, delete
+  test_sources.py        read_erp_table on a tiny SQLite file: bigint ids, 4 partitions without losing
+                         rows, small tables in one go, empty table, read-only connection
   test_schemas.py        LANDING_EVENT_SCHEMA == the contract's "Fields" table; the contract's example
-                         JSON reads exactly with it; a batch written by the producer too
+                         JSON reads exactly with it; a batch written by the producer too; ERP_TABLES
+                         and ERP_BIGINT_COLUMNS == the ERP part's tables
   transforms/
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
     test_bronze.py           valid, broken, wrong-type, unknown-field, comma-price and empty lines
   jobs/
-    test_ingest_bronze.py    the job's I/O on local folders: day window of read_landing, empty landing,
-                             write_bronze replacing only the days it writes
+    test_ingest_bronze.py    read_landing on local folders: the day window, an empty landing
 sources/               the simulated source systems: outside the data platform, separate packages of
                        the uv workspace, never importing sales_pipeline (the contract is the link)
   producer/              `rees46-producer` (boto3, no pyspark), console script `rees46-producer`
@@ -331,3 +345,4 @@ Append one line per decision (date, what, why).
 - 2026-12-11: 5.7 (injected data issues: re-sent batches, late events, malformed values) deferred by the maintainer: it only pays off once bronze / silver exist to face them; back to it before Step 8. The contract marks those issues as planned.
 - 2026-12-11: Landing retention (5.8) as an S3 lifecycle rule set by `storage-init` (expire after `LANDING_RETENTION_DAYS`, default 7), not a cleanup job: the store does it, like on AWS. landing is a buffer; bronze keeps the history. Verified that RustFS 1.0.6 applies it (a past-date rule deleted its objects in ~15 s; the 7-day rule shows in each object's `x-amz-expiration`).
 - 2026-12-11: Bronze (6.1) partitioned by **arrival day** (`_landing_date`), not ingestion date: re-running a day rewrites its partition (dynamic overwrite) instead of appending a copy, so the job is idempotent without tracking which files it has seen. Each run re-reads the last `--days` (2) arrival days of landing: simple, never misses a late or around-midnight batch, and cheap at real time (~1.4M events/day); file tracking is Step 8. Landing read as **text + `from_json`** rather than the JSON reader, to keep every raw line (`_raw`) and flag `_is_corrupt` while parsing the contract's fields best-effort; bronze judges nothing (quality checks are 6.4).
+- 2026-12-11: ERP into bronze (6.1b): one reader for every table (`sources.read_erp_table`), a full snapshot per table per day under `_snapshot_date` (idempotent per day, every day kept), the connection read-only (`open_mode=1`). Ids read as `bigint` through `customSchema` (they arrive as `decimal(20,0)` otherwise). `products` read in 4 partitions to learn the partitioned JDBC read, though at 240K rows from a local file it makes no real difference (~11 s for the table, write included). The dynamic-partition-overwrite write is now one helper for both bronze jobs (`lake.overwrite_partitions`).

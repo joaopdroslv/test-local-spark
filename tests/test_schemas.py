@@ -12,6 +12,7 @@ from chispa import assert_df_equality
 
 from rees46_producer.producer import SourceRow, encode_batch, to_event
 from sales_pipeline.schemas import LANDING_EVENT_SCHEMA
+from sales_pipeline.sources import ERP_BIGINT_COLUMNS, ERP_TABLES
 
 CONTRACT = Path(__file__).parents[1] / "docs" / "data-contract.md"
 
@@ -112,3 +113,24 @@ def test_a_producer_batch_reads_exactly_with_the_schema(spark, tmp_path):
         "timestamp'2026-12-10 15:01:00' AS sent_at",
     )
     assert_df_equality(actual, expected, ignore_nullable=True)
+
+
+def erp_contract_tables() -> dict[str, list[str]]:
+    """{table: its BIGINT columns}, from the ERP part's "Tables" section of the contract."""
+    section = CONTRACT.read_text(encoding="utf-8").split("# Data contract: ERP database", 1)[1]
+    tables: dict[str, list[str]] = {}
+    for line in section.split("## Tables", 1)[1].split("\n## ", 1)[0].splitlines():
+        if table := re.match(r"^`(\w+)`: ", line):
+            current = tables.setdefault(table[1], [])
+        elif column := re.match(r"^\| `(\w+)` \| `BIGINT`", line):
+            current.append(column[1])
+    return tables
+
+
+def test_erp_tables_and_bigint_columns_match_the_contract():
+    tables = erp_contract_tables()
+
+    assert list(tables) == list(ERP_TABLES)
+    assert {t: cols for t, cols in tables.items() if cols} == {
+        t: list(cols) for t, cols in ERP_BIGINT_COLUMNS.items()
+    }

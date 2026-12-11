@@ -160,7 +160,10 @@ billable weight falls in.
 - **Foreign keys are declared but not enforced** by SQLite unless a connection enables them
   (Spark's don't): the build checks them with `PRAGMA foreign_key_check`.
 - **Types through JDBC:** `INTEGER` reaches Spark as a 32-bit `int` (so ids that may exceed it
-  are `BIGINT`); `NUMERIC(10,2)` is stored by SQLite as a float but read by Spark as
-  `decimal(10,2)`; `updated_at` is text (parse it on read).
+  are `BIGINT`); `BIGINT` arrives as `decimal(20,0)` (sqlite-jdbc reports it unsigned) unless
+  the reader sets `customSchema` (the pipeline does: `sales_pipeline.sources.read_erp_table`);
+  `NUMERIC(10,2)` is stored by SQLite as a float but read by Spark as `decimal(10,2)`;
+  `updated_at` is text (parse it on read).
+- **Read-only consumers:** the pipeline opens the file read-only (sqlite-jdbc `open_mode=1`).
 - **Static for now:** the ERP never changes after it is built. Updates over time are a
   suggestion in `TODO.md` (incremental ingestion by `updated_at`, SCD2 on costs).

@@ -23,6 +23,7 @@ from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
+from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.spark import build_spark
@@ -64,21 +65,6 @@ def read_landing(spark: SparkSession, source: str, first_day: date) -> DataFrame
     )
 
 
-def write_bronze(bronze: DataFrame, target: str) -> None:
-    """Write `bronze`, replacing only the `_landing_date` partitions it contains."""
-    (
-        # One file per arrival day: a day is ~1.4M events at real time (~100 MB of
-        # Parquet), and few files keep both S3 commits and later reads fast (TODO 6.8)
-        bronze.repartition("_landing_date")
-        .write.mode("overwrite")
-        # dynamic: overwrite only the partitions this run writes; with the default
-        # ("static"), mode overwrite would delete the whole table first
-        .option("partitionOverwriteMode", "dynamic")
-        .partitionBy("_landing_date")
-        .parquet(target)
-    )
-
-
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     configure_logging()
@@ -95,7 +81,8 @@ def main(argv: list[str] | None = None) -> None:
         if lines is None:
             logger.info("Nothing in %s yet", source)
             return
-        write_bronze(to_bronze(lines, F.current_timestamp()), target)
+        # Replaces the arrival days read, one file per day (~1.4M events at real time)
+        lake.overwrite_partitions(to_bronze(lines, F.current_timestamp()), target, "_landing_date")
         logger.info(
             "Wrote %s, arrival days since %s (%.1fs)", target, first_day, time.time() - start
         )

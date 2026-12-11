@@ -80,6 +80,11 @@ class Settings:
         """The bronze events table (Parquet, partitioned by `_landing_date`)."""
         return self.lake_uri("bronze", "events")
 
+    @property
+    def bronze_erp_uri(self) -> str:
+        """The ERP's daily snapshots, one table per folder (Parquet, by `_snapshot_date`)."""
+        return self.lake_uri("bronze", "erp")
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])

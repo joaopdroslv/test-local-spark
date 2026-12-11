@@ -1,14 +1,9 @@
-"""The bronze job's I/O, on local folders: which landing days it reads, which bronze days
-it replaces."""
+"""The bronze job's input, on local folders: which landing days it reads."""
 
 import gzip
 from datetime import date
 
-from chispa import assert_df_equality
-
-from sales_pipeline.jobs.ingest_bronze import read_landing, write_bronze
-
-BRONZE_DDL = "event_id string, _landing_date date"
+from sales_pipeline.jobs.ingest_bronze import read_landing
 
 
 def write_landing(root, day, hour, name, *lines):
@@ -36,20 +31,3 @@ def test_read_landing_reads_only_the_recent_days(spark, tmp_path):
 
 def test_read_landing_of_an_empty_landing_is_none(spark, tmp_path):
     assert read_landing(spark, str(tmp_path / "events"), first_day=date(2026, 12, 9)) is None
-
-
-def test_write_bronze_replaces_only_the_days_it_writes(spark, tmp_path):
-    target = str(tmp_path / "bronze")
-    first_run = [("a", date(2026, 12, 1)), ("b", date(2026, 12, 10)), ("c", date(2026, 12, 10))]
-    write_bronze(spark.createDataFrame(first_run, BRONZE_DDL), target)
-
-    # The next run sees only Dec 10 (Dec 1 expired from landing), with another content
-    next_run = [("d", date(2026, 12, 10)), ("e", date(2026, 12, 10))]
-    write_bronze(spark.createDataFrame(next_run, BRONZE_DDL), target)
-
-    assert_df_equality(
-        spark.read.parquet(target).orderBy("event_id"),
-        spark.createDataFrame([("a", date(2026, 12, 1)), *next_run], BRONZE_DDL),
-        ignore_nullable=True,
-    )
-    assert len(list((tmp_path / "bronze" / "_landing_date=2026-12-10").glob("*.parquet"))) == 1
