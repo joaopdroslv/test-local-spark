@@ -94,6 +94,10 @@ uv run python -m sales_pipeline.jobs.profile_source [--input DIR] [--top N]
 uv run python -m sales_pipeline.jobs.build_erp [--input DIR] [--output FILE]
                                                    # simulated ERP from the source -> data/source/erp/erp.db
                                                    # (SQLite; deterministic; one pass over the .csv.gz)
+uv run python -m sales_pipeline.producer [--input DIR] [--state FILE]
+                                                   # replay the source into s3://landing/events/ (no Spark;
+                                                   # SALES_PIPELINE_PRODUCER_SPEEDUP / _FLUSH_INTERVAL_SECONDS;
+                                                   # resumes from data/producer/state.json; delete it to restart)
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets
 docker compose down                                # stop (volume lake-data kept; add -v to wipe the lake)
@@ -156,7 +160,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 - Input builders: a fixture builds the input DataFrame from partial dicts over a plausible default row, so each test only writes the fields its case is about (e.g. `make_raw(*overrides)` over `DEFAULT_EVENT` in `tests/transforms/test_source_profile.py`).
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`.
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -180,11 +184,11 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 
 _Update this section as steps are completed._
 
-**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. From Step 5, 5.1–5.4 are done already (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`).
+**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. From Step 5, 5.1–5.5 are done (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`; the replay producer, `sales_pipeline/producer.py`).
 
 Step 4 is done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`jobs/build_erp.py` -> `data/source/erp/erp.db`, second part of the contract).
 
-**Next:** the rest of Step 5, starting with the replay producer (5.5), which must deliver exactly what `docs/data-contract.md` says. Until gold (6.6) there is no analysis job: `profile_source`, `build_erp` and `check_lake` are the Spark jobs.
+**Next:** the rest of Step 5, starting with the producer as a compose service (5.6). Until gold (6.6) there is no analysis job: `profile_source`, `build_erp` and `check_lake` are the Spark jobs.
 
 **Layout:**
 ```
@@ -195,7 +199,7 @@ docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data)
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
                          and credentials (secret excluded from repr); dataset paths (rees46_dir,
-                         erp_db_path)
+                         erp_db_path, producer_state_path); producer speedup and flush interval
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
   erp.py                 the ERP's own schema (SCHEMA_SQL, TABLES), create_database(),
@@ -220,6 +224,9 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     erp.py                 the ERP's tables: product_catalog, categories (most specific of
                            CATEGORY_RULES, a non-equi join), suppliers, products (hash draws), shipping_rates
   quality/               data quality checks (empty until Step 6)
+  producer.py            the replay producer (no Spark, boto3): source rows in time order -> one gzipped
+                         JSON Lines object per flush in s3://landing/events/; position in a local JSON
+                         file; the sink is a function (key, bytes), so tests use a dict
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
@@ -228,6 +235,8 @@ tests/                 pytest suite
   test_erp.py            ERP schema creation and FK check (pure Python, sqlite3)
   test_schemas.py        LANDING_EVENT_SCHEMA == the contract's "Fields" table; the contract's example
                          JSON reads exactly with it
+  test_producer.py       source order and resume, event format (a batch read by Spark with
+                         LANDING_EVENT_SCHEMA), pacing with a fake clock, restart, position file
   transforms/
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
     test_erp.py              rules, catalog, categories, products (ranges, supplier, determinism), suppliers,
@@ -242,6 +251,7 @@ data/                  local data root; contents gitignored (`data/*` + `!data/.
   source/rees46/         REES46 source files (2019-{Oct,Nov,Dec}.csv.gz, 7.6 GB, 177.5M lines; 24 GB
                          as CSV): the "source system"
   source/erp/erp.db      the simulated ERP (SQLite, built by build_erp): another source system
+  producer/state.json    the replay producer's position (file, line, batch counter)
 TODO.md                roadmap
 ```
 
@@ -275,3 +285,4 @@ Append one line per decision (date, what, why).
 - 2026-12-10: The synthetic flat sales dataset (`generate_data`, `analyze_sales`, `transforms/sales_analytics.py`, `SALES_SCHEMA`, `make_sales`, `Settings.sales_path`) retired now, ahead of 6.10, instead of after gold rebuilds its analyses: it no longer matched the project's data, and the git history keeps it as a reference. Accepted cost: no analysis job until 6.6.
 - 2026-12-10: Orchestration (10.5) with **APScheduler** in a `scheduler` service of the compose, not Airflow / Dagster / Prefect: same cadence-based runs (ERP snapshot daily, bronze every few minutes, silver / gold hourly) without a whole extra stack. Each run is a separate process. The ERP is pulled daily as a snapshot even though our simulated ERP never changes: in a real company prices, costs and carrier rates do.
 - 2026-12-10: ERP built (4.4): 239,718 products, 1,141 categories, 50 suppliers, 6 shipping brackets, in ~8 min (one pass over the .csv.gz); two builds compared row by row: identical. A product's category is the **first** one it was seen with, not the most frequent: December reclassifies 60% of the products seen before, often absurdly (found because a phone came out weighing 83 kg as a "refrigerator"), so the ERP is the master data for product categories (6.2). Weights to the gram, so products of a narrow range still differ. List price = highest price seen; 2,636 products only ever seen at price 0 get cost 0. The ERP schema is created with SQL by the ERP itself (Spark can't create SQLite tables, see "Spark guidelines").
+- 2026-12-11: Replay producer (5.5) as a module of the package (`sales_pipeline/producer.py`, ~300 lines, much of it docstrings and comments), plain Python + **boto3** (the standard S3 client; no Spark, no pyspark import, so its image can skip pyspark in 5.6). Paced by the clock: at each flush it sends every row whose source time the replay has reached (`source_start + elapsed x speedup`), so there is no sleep per event and a batch is whatever is due. Fixed cadence (the build + upload time counts toward the interval): found while checking, at 600x a 100K-event batch took ~5 s and the latency reached 12 s with a 5 s interval; now max = the interval. A restart resumes from the saved line but **re-anchors the clock** at the next row (downtime skipped, not caught up in a burst that would break the latency guarantee). Exits when the source is exhausted. Verified on RustFS: 1,263,005 events at 600x, stopped with SIGTERM (exit 0 in 2 s) and resumed (skipping 1.2M lines took ~1 s): read back by Spark with `LANDING_EVENT_SCHEMA` in FAILFAST, every event equal to its source row, event_ids contiguous with no duplicate, time shift exact to the millisecond, ~25K events/s.

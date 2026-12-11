@@ -6,7 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The source data is in place (roadmap Step 4): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), and the lake (RustFS) runs in Docker. Next come a simulated ERP database with product costs, the producer replaying the events into the lake, and the bronze / silver / gold pipeline (Steps 5-6).
+The source data is in place (roadmap Step 4): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a small producer replays the events into it as if they were happening now. Next: the producer as a Docker service, then the bronze / silver / gold pipeline (Steps 5-6).
 
 ## Setup
 
@@ -76,6 +76,17 @@ Spark reads and writes the lake through `s3a://` paths (Hadoop's S3 client). The
 uv run python -m sales_pipeline.jobs.check_lake    # write, list, read back and delete test data on the lake
 ```
 
+### Replaying the events into the lake
+
+The producer plays the source system: it reads the downloaded files in time order and, every `SALES_PIPELINE_PRODUCER_FLUSH_INTERVAL_SECONDS`, writes the events that are due as one gzipped JSON Lines object to `s3://landing/events/date=.../hour=.../` (what it delivers is the [data contract](docs/data-contract.md)). Their timestamps are shifted so the replay starts now; `SALES_PIPELINE_PRODUCER_SPEEDUP` makes it faster than real time.
+
+```bash
+uv run python -m sales_pipeline.producer                                   # real time: 3 months of events
+SALES_PIPELINE_PRODUCER_SPEEDUP=60 uv run python -m sales_pipeline.producer   # one source hour per minute
+```
+
+It remembers how far it got in `data/producer/state.json`, so stopping it (Ctrl+C, `docker stop`) and starting it again continues where it was; delete that file to replay from the beginning. It exits when the source is exhausted. No Spark involved: it is a plain Python process.
+
 ## Configuration
 
 Settings come from environment variables (see `src/sales_pipeline/config.py`); the defaults work out of the box in the devcontainer.
@@ -91,6 +102,8 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 | `SALES_PIPELINE_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API of the lake; `http://rustfs:9000` from containers on the compose network |
 | `SALES_PIPELINE_LAKE_ACCESS_KEY` | `sales-pipeline` | lake credentials (local RustFS defaults) |
 | `SALES_PIPELINE_LAKE_SECRET_KEY` | `sales-pipeline-secret` | never shown when settings are logged or printed |
+| `SALES_PIPELINE_PRODUCER_SPEEDUP` | `1` | replay speed of the producer: `1` = real time, `60` = one source hour per minute |
+| `SALES_PIPELINE_PRODUCER_FLUSH_INTERVAL_SECONDS` | `60` | how often the producer writes a batch to the lake |
 
 ## Project layout
 
@@ -99,6 +112,7 @@ src/sales_pipeline/
   jobs/          entrypoints (profile_source, build_erp, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
+  producer.py    the replay producer: source files -> landing bucket (no Spark)
   config.py      settings from environment variables
   spark.py       SparkSession factory
   schemas.py     explicit schemas of the datasets
