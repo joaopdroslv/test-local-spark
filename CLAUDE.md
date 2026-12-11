@@ -34,9 +34,10 @@ In the **same commit** that completes a substep:
 - The venv lives outside the bind mount at `/home/vscode/.venv` (`UV_PROJECT_ENVIRONMENT`), because the Windows bind mount is slow with many files.
 - Spark UI forwarded on port `4040`.
 - Docker inside the devcontainer (TODO 5.1): feature `docker-outside-of-docker` (`moby: false`, the base image is Debian 13 trixie). The `docker` / `docker compose` CLIs talk to the **host** daemon through the mounted socket, so containers started from the devcontainer are siblings on the host, not nested, and everything under "Docker on this machine" applies to them too. Bind mounts in compose files must use host paths: `${LOCAL_WORKSPACE_FOLDER}` (set in `remoteEnv`), not `/workspaces/...`; prefer named volumes. Verified in the real devcontainer: Docker client/server 29.10.1, Compose v5.8.1, same daemon as the host, full test suite passing. `.devcontainer/devcontainer-lock.json` (written by VS Code on rebuild) pins the exact feature version by digest: commit it, like `uv.lock`.
-- Dependencies are managed with `uv` only (`uv add`, `uv add --dev`, `uv sync --frozen`); never `pip install`. `uv.lock` is committed.
+- Dependencies are managed with `uv` only (`uv add`, `uv add --dev`, `uv sync --frozen --all-packages`); never `pip install`. `uv.lock` is committed.
+- **uv workspace**: the root project is the pipeline (`sales-pipeline`, `src/sales_pipeline/`); the simulated source systems are separate member packages under `sources/` (`rees46-producer`, `simulated-erp`), each with its own `pyproject.toml` and dependencies, sharing the one `uv.lock`. `uv sync` alone installs only the root (plus its dev group, which includes the producer for the contract test): use `--all-packages`. Add a dependency to a member with `uv add --package <name> <dep>`. The pipeline never imports a source package (except that dev-only contract test), and the sources never import `sales_pipeline`: their only link is `docs/data-contract.md`.
 - **s3a jars are baked into the devcontainer image** (TODO 5.4), in `/opt/spark/extra-jars/`: `hadoop-aws` 3.5.0 (must equal the Hadoop bundled with PySpark 4.2: `hadoop-client-api-3.5.0.jar`), AWS SDK `bundle` 2.35.4 (~650 MB) and `analyticsaccelerator-s3` 1.3.1, the versions hadoop-aws 3.5.0's POM declares. Downloaded at build time with SHA-1 verification; the image sets `SALES_PIPELINE_SPARK_JARS=/opt/spark/extra-jars/*.jar`. When PySpark is upgraded, check its Hadoop version and update the three `ARG`s together. Not `spark.jars.packages`: a job must not need internet (or 650 MB) to start.
-- **SQLite JDBC driver baked in too** (TODO 4.4): `sqlite-jdbc` 3.54.1.0 in the same folder, in its own image layer (changing it doesn't download the s3a jars again), so the `*.jar` glob picks it up. It has no required dependencies. After a change to `.devcontainer/Dockerfile`, rebuild the devcontainer (and `docker build -t sales-pipeline-dev:local .devcontainer` for host-side checks).
+- **SQLite JDBC driver baked in too** (TODO 4.4): `sqlite-jdbc` 3.54.1.0 in the same folder, in its own image layer (changing it doesn't download the s3a jars again), so the `*.jar` glob picks it up; `build-erp` finds it with its own glob (`ERP_JDBC_JARS`, default `/opt/spark/extra-jars/sqlite-jdbc-*.jar`). It has no required dependencies. After a change to `.devcontainer/Dockerfile`, rebuild the devcontainer (and `docker build -t sales-pipeline-dev:local .devcontainer` for host-side checks).
 
 ### Checking inside the maintainer's running devcontainer
 
@@ -58,7 +59,7 @@ The host has only Java 8, so PySpark 4.x can't run there. To check Spark code wi
 docker build -t sales-pipeline-dev:local .devcontainer
 docker run --rm -v "D:\test-local-pyspark:/workspace:ro" -w /workspace `
   -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy `
-  sales-pipeline-dev:local bash -c "uv sync --frozen -q && uv run --frozen python <script>"
+  sales-pipeline-dev:local bash -c "uv sync --frozen --all-packages -q && uv run --frozen python <script>"
 ```
 
 Windows PowerShell 5.1 strips embedded double quotes from native command arguments: for anything non-trivial, put the shell commands in a script file and mount it.
@@ -78,7 +79,7 @@ Other compose projects run on the same Docker daemon; breaking them is not accep
 Run from the repo root (data paths are relative to it).
 
 ```bash
-uv sync --frozen                                   # install pinned deps
+uv sync --frozen --all-packages                    # install pinned deps (pipeline + sources/*)
 
 uv run ruff check .                                # lint
 uv run ruff format .                               # format
@@ -91,12 +92,12 @@ uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
 uv run python -m sales_pipeline.jobs.profile_source [--input DIR] [--top N]
                                                    # profile of the source files to stdout (one-off, ~1.5 h,
                                                    # memory hungry: see "Spark guidelines")
-uv run python -m sales_pipeline.jobs.build_erp [--input DIR] [--output FILE]
-                                                   # simulated ERP from the source -> data/source/erp/erp.db
+
+# The simulated source systems (sources/*, console scripts of their packages)
+uv run build-erp [--input DIR] [--output FILE]     # simulated ERP from the source -> data/source/erp/erp.db
                                                    # (SQLite; deterministic; one pass over the .csv.gz)
-uv run python -m sales_pipeline.producer [--input DIR] [--state FILE]
-                                                   # replay the source into s3://landing/events/ (no Spark;
-                                                   # SALES_PIPELINE_PRODUCER_SPEEDUP / _FLUSH_INTERVAL_SECONDS;
+uv run rees46-producer                             # replay the source into s3://landing/events/ (no Spark;
+                                                   # PRODUCER_* env vars: SPEEDUP, FLUSH_INTERVAL_SECONDS, ...;
                                                    # resumes from data/producer/state.json; delete it to restart)
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets
@@ -104,10 +105,10 @@ docker compose down                                # stop (volume lake-data kept
 ```
 
 From the Windows host, run the tests in the devcontainer image (read-only mount, so no pytest cache):
-`uv sync --frozen -q && uv run --frozen pytest -p no:cacheprovider -v` inside the `docker run` shown in "Running Spark from the Windows host".
+`uv sync --frozen --all-packages -q && uv run --frozen pytest -p no:cacheprovider -v` inside the `docker run` shown in "Running Spark from the Windows host".
 
 Tooling notes:
-- Packaging: `uv_build` backend, src layout: `src/sales_pipeline/` is what goes into the wheel. `uv sync` installs it in **editable** mode, so code changes need no reinstall; only changes to `pyproject.toml` need a new `uv sync`.
+- Packaging: `uv_build` backend, src layout: `src/sales_pipeline/` is what goes into the wheel (and `sources/<member>/src/<module>/` for each source package). `uv sync` installs them in **editable** mode, so code changes need no reinstall; only changes to `pyproject.toml` need a new `uv sync`.
 - Ruff config lives in `pyproject.toml` (line length 100, rules `E, F, I, UP, B`). Run lint + format before proposing a commit.
 - `.gitattributes` forces LF everywhere (the host has `core.autocrlf=true`; the code runs in Linux).
 - Windows PowerShell 5.1 reads UTF-8 files without BOM as ANSI: don't rewrite repo files with `Get-Content` / `Set-Content` (it corrupts characters like `→`). Use the file edit tools or Python with `encoding="utf-8"`.
@@ -128,7 +129,7 @@ Tooling notes:
   - `approx_count_distinct` (HyperLogLog) on 7.8M distinct seconds was off by +0.8%: fine for profiling, not for reconciliation.
   - Memory: the whole profile (177M rows, `local[*]` with 16 cores, 4 GB driver heap) ran in 91 min with two task retries after `OutOfMemoryError` (exact-duplicate `groupBy` over all columns). Under Docker Desktop the WSL2 VM fills with page cache when reading tens of GB and can starve the Windows host: a first run without limits was killed for that; capping the container (`docker run --memory=8g`) fixed it.
 - JDBC with SQLite (verified in 4.4, sqlite-jdbc 3.54.1.0):
-  - Spark 4's JDBC writer can't create SQLite tables: it checks whether the table exists by querying it and only accepts the failure as "not found" when the driver reports a standard SQLSTATE, which sqlite-jdbc doesn't, so it re-raises `no such table`. Create the schema with SQL first (`sales_pipeline.erp.create_database`), then write with `mode("append")`.
+  - Spark 4's JDBC writer can't create SQLite tables: it checks whether the table exists by querying it and only accepts the failure as "not found" when the driver reports a standard SQLSTATE, which sqlite-jdbc doesn't, so it re-raises `no such table`. Create the schema with SQL first (`simulated_erp.database.create_database`), then write with `mode("append")`.
   - Types: a column declared `INTEGER` is read as a 32-bit `int` (declare `BIGINT` for ids that may not fit); `NUMERIC(10,2)` is stored as a float but read as `decimal(10,2)` (exact for 2-decimal values); write timestamps as text.
   - `coalesce(1)` before writing: SQLite takes a single writer. 250K rows wrote in ~6 s, on the Windows bind mount too.
   - Foreign keys are only enforced on connections that enable them (Spark's don't): check with `PRAGMA foreign_key_check` after loading.
@@ -159,7 +160,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 - Test transforms with tiny hand-built DataFrames that state the case being tested; declare the expected schema as a DDL string (`"id int, value string"`) so types are exact.
 - Input builders: a fixture builds the input DataFrame from partial dicts over a plausible default row, so each test only writes the fields its case is about (e.g. `make_raw(*overrides)` over `DEFAULT_EVENT` in `tests/transforms/test_source_profile.py`).
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
-- Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`.
+- Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
 - Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
@@ -173,37 +174,36 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 
 ## Configuration conventions
 
-- All runtime settings live in `src/sales_pipeline/config.py`: env vars prefixed `SALES_PIPELINE_`, each with a default that works in the devcontainer. Add new settings there (and to the README table), never as constants scattered in jobs.
+- All runtime settings of the pipeline live in `src/sales_pipeline/config.py` (the source packages have their own: `PRODUCER_*` in `rees46_producer/config.py`, `ERP_JDBC_JARS`): env vars prefixed `SALES_PIPELINE_`, each with a default that works in the devcontainer. Add new settings there (and to the README table), never as constants scattered in jobs.
 - Jobs call `load_settings()` at startup; nothing reads `os.environ` at import time.
 - Dataset locations are strings derived from `data_dir` (properties on `Settings`), so they can become `s3a://` URIs in Step 5 without code changes.
 - Secrets (`lake_secret_key`) are `field(repr=False)`: logging or printing `Settings` must never leak them. Any new secret setting follows the same rule (and gets a test in `tests/test_config.py`).
-- Lake endpoint per place: devcontainer / host scripts → `http://host.docker.internal:9100` (default; the devcontainer is not on the compose network, so it goes through the published port); containers on the compose network (producer, Spark cluster) → `http://rustfs:9000` via `SALES_PIPELINE_LAKE_ENDPOINT`. `host.docker.internal` is provided by Docker Desktop; on a plain Linux Docker a container needs `--add-host=host.docker.internal:host-gateway`.
+- Lake endpoint per place: devcontainer / host scripts → `http://host.docker.internal:9100` (default; the devcontainer is not on the compose network, so it goes through the published port); containers on the compose network (Spark cluster; the producer via `PRODUCER_LAKE_ENDPOINT`) → `http://rustfs:9000` via `SALES_PIPELINE_LAKE_ENDPOINT`. `host.docker.internal` is provided by Docker Desktop; on a plain Linux Docker a container needs `--add-host=host.docker.internal:host-gateway`.
 - The compose file reads the same `SALES_PIPELINE_LAKE_ACCESS_KEY` / `SALES_PIPELINE_LAKE_SECRET_KEY` as the pipeline: one setting, one name.
 
 ## Current state
 
 _Update this section as steps are completed._
 
-**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. From Step 5, 5.1–5.5 are done (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`; the replay producer, `sales_pipeline/producer.py`).
+**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. From Step 5, 5.1–5.5 are done (Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`; the replay producer, `sources/producer/`).
 
-Step 4 is done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`jobs/build_erp.py` -> `data/source/erp/erp.db`, second part of the contract).
+Step 4 is done: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-**Next:** the rest of Step 5, starting with the producer as a compose service (5.6). Until gold (6.6) there is no analysis job: `profile_source`, `build_erp` and `check_lake` are the Spark jobs.
+**Next:** the rest of Step 5, starting with the producer as a compose service (5.6). Until gold (6.6) there is no analysis job: `profile_source` and `check_lake` are the pipeline's Spark jobs.
 
 **Layout:**
 ```
 .devcontainer/         Dockerfile + devcontainer.json (Python 3.13, Java 21, uv)
-pyproject.toml         distribution `sales-pipeline`, ruff and pytest config
+pyproject.toml         distribution `sales-pipeline` + uv workspace root (members `sources/*`), ruff and
+                       pytest config for all of them
 docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data) + one-shot storage-init
                        (buckets landing / bronze / silver / gold); subnet 172.30.215.0/24
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
                          and credentials (secret excluded from repr); dataset paths (rees46_dir,
-                         erp_db_path, producer_state_path); producer speedup and flush interval
+                         erp_db_path)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                list_files() / delete() on any Spark-readable URI (Hadoop FileSystem via py4j)
-  erp.py                 the ERP's own schema (SCHEMA_SQL, TABLES), create_database(),
-                         foreign_key_violations(), jdbc_url() + JDBC_PROPERTIES (sqlite3, no Spark)
   sources.py             read_rees46(): the source .csv.gz files as text + `file` (shared by the jobs)
   schemas.py             explicit StructTypes: REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text);
                          LANDING_EVENT_SCHEMA (the landing events: docs/data-contract.md in code)
@@ -214,33 +214,42 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            read back (exceptAll both ways), delete
     profile_source.py      profile of data/source/rees46/*.csv.gz: reads once, repartition + persist
                            (DISK_ONLY), then show()s the source_profile tables
-    build_erp.py           ERP from the source: product catalog (cached; first category seen, most
-                           frequent brand, highest price) -> 4 tables -> SQLite via JDBC
-                           (schema first, then append), FK check, read back, summary per department
   transforms/            pure functions DataFrame -> DataFrame
     source_profile.py      profiling of the raw REES46 events: parse_events (try_* casts), file_summary,
                            time_order, column_profile (nulls / invalid / approx distinct),
                            duplicate_rows, price_stats, top_values
-    erp.py                 the ERP's tables: product_catalog, categories (most specific of
-                           CATEGORY_RULES, a non-equi join), suppliers, products (hash draws), shipping_rates
   quality/               data quality checks (empty until Step 6)
-  producer.py            the replay producer (no Spark, boto3): source rows in time order -> one gzipped
-                         JSON Lines object per flush in s3://landing/events/; position in a local JSON
-                         file; the sink is a function (key, bytes), so tests use a dict
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
   test_spark.py          expand_jars, s3a_options (pure Python)
-  test_erp.py            ERP schema creation and FK check (pure Python, sqlite3)
   test_schemas.py        LANDING_EVENT_SCHEMA == the contract's "Fields" table; the contract's example
-                         JSON reads exactly with it
-  test_producer.py       source order and resume, event format (a batch read by Spark with
-                         LANDING_EVENT_SCHEMA), pacing with a fake clock, restart, position file
+                         JSON reads exactly with it; a batch written by the producer too
   transforms/
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
-    test_erp.py              rules, catalog, categories, products (ranges, supplier, determinism), suppliers,
-                             shipping brackets
+sources/               the simulated source systems: outside the data platform, separate packages of
+                       the uv workspace, never importing sales_pipeline (the contract is the link)
+  producer/              `rees46-producer` (boto3, no pyspark), console script `rees46-producer`
+    src/rees46_producer/
+      config.py            Settings from PRODUCER_* env vars (source dir, state path, speedup, flush
+                           interval, lake endpoint and credentials; secret excluded from repr)
+      producer.py          source rows in time order -> one gzipped JSON Lines object per flush in
+                           s3://landing/events/; position in a local JSON file; the sink is a function
+                           (key, bytes), so tests use a dict
+    tests/                 config; source order and resume, event format, pacing with a fake clock,
+                           restart, position file (pure Python)
+  erp/                   `simulated-erp` (pyspark), console script `build-erp`
+    src/simulated_erp/
+      database.py          the ERP's own schema (SCHEMA_SQL, TABLES), create_database(),
+                           foreign_key_violations(), jdbc_url() + JDBC_PROPERTIES (sqlite3, no Spark)
+      tables.py            the tables from the events: product_catalog, categories (most specific of
+                           CATEGORY_RULES, a non-equi join), suppliers, products (hash draws), shipping_rates
+      build.py             reads the source (typed CSV), catalog (cached; first category seen, most
+                           frequent brand, highest price) -> 4 tables -> SQLite via JDBC (schema first,
+                           then append), FK check, read back, summary per department
+    tests/                 conftest (own `spark` fixture); database (sqlite3); tables (rules, catalog,
+                           categories, products, suppliers, shipping brackets)
 docs/
   data-contract.md       the landing events: layout, fields (types, nullability, rules), delivery
                          guarantees, known data issues. Change it together with LANDING_EVENT_SCHEMA.
@@ -250,7 +259,7 @@ scripts/               helper scripts outside the package (no Spark)
 data/                  local data root; contents gitignored (`data/*` + `!data/.gitkeep`)
   source/rees46/         REES46 source files (2019-{Oct,Nov,Dec}.csv.gz, 7.6 GB, 177.5M lines; 24 GB
                          as CSV): the "source system"
-  source/erp/erp.db      the simulated ERP (SQLite, built by build_erp): another source system
+  source/erp/erp.db      the simulated ERP (SQLite, built by build-erp): another source system
   producer/state.json    the replay producer's position (file, line, batch counter)
 TODO.md                roadmap
 ```
@@ -286,3 +295,4 @@ Append one line per decision (date, what, why).
 - 2026-12-10: Orchestration (10.5) with **APScheduler** in a `scheduler` service of the compose, not Airflow / Dagster / Prefect: same cadence-based runs (ERP snapshot daily, bronze every few minutes, silver / gold hourly) without a whole extra stack. Each run is a separate process. The ERP is pulled daily as a snapshot even though our simulated ERP never changes: in a real company prices, costs and carrier rates do.
 - 2026-12-10: ERP built (4.4): 239,718 products, 1,141 categories, 50 suppliers, 6 shipping brackets, in ~8 min (one pass over the .csv.gz); two builds compared row by row: identical. A product's category is the **first** one it was seen with, not the most frequent: December reclassifies 60% of the products seen before, often absurdly (found because a phone came out weighing 83 kg as a "refrigerator"), so the ERP is the master data for product categories (6.2). Weights to the gram, so products of a narrow range still differ. List price = highest price seen; 2,636 products only ever seen at price 0 get cost 0. The ERP schema is created with SQL by the ERP itself (Spark can't create SQLite tables, see "Spark guidelines").
 - 2026-12-11: Replay producer (5.5) as a module of the package (`sales_pipeline/producer.py`, ~300 lines, much of it docstrings and comments), plain Python + **boto3** (the standard S3 client; no Spark, no pyspark import, so its image can skip pyspark in 5.6). Paced by the clock: at each flush it sends every row whose source time the replay has reached (`source_start + elapsed x speedup`), so there is no sleep per event and a batch is whatever is due. Fixed cadence (the build + upload time counts toward the interval): found while checking, at 600x a 100K-event batch took ~5 s and the latency reached 12 s with a 5 s interval; now max = the interval. A restart resumes from the saved line but **re-anchors the clock** at the next row (downtime skipped, not caught up in a burst that would break the latency guarantee). Exits when the source is exhausted. Verified on RustFS: 1,263,005 events at 600x, stopped with SIGTERM (exit 0 in 2 s) and resumed (skipping 1.2M lines took ~1 s): read back by Spark with `LANDING_EVENT_SCHEMA` in FAILFAST, every event equal to its source row, event_ids contiguous with no duplicate, time shift exact to the millisecond, ~25K events/s.
+- 2026-12-11: The simulated source systems moved out of the pipeline package into a **uv workspace**: `sources/producer` (`rees46-producer`: boto3 only, its own `PRODUCER_*` settings, console script) and `sources/erp` (`simulated-erp`: pyspark, console script `build-erp`). `sales_pipeline` keeps only the data platform. Why: they are not the pipeline (they play systems outside it), they need different dependencies (the producer's image in 5.6 gets no pyspark: `uv sync --package rees46-producer`), and one package was becoming a store of everything. Neither imports `sales_pipeline` (the ERP got its own 15-line Spark session and a typed CSV read instead of `read_rees46` + `parse_events`); the pipeline imports the producer only in a dev-only contract test (`tests/test_schemas.py`). Refactor verified: the ERP rebuilt with the moved code is identical to the old one row by row, the test suites and planted bugs still pass / get caught, and the producer's console script ran against RustFS.

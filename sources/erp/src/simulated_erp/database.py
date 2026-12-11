@@ -2,7 +2,7 @@
 
 The ERP owns its schema (primary keys, foreign keys, types), like a real application does:
 the tables are created here with plain SQL, and Spark only appends rows to them
-(jobs/build_erp.py). Two reasons besides realism:
+(build.py). Two reasons besides realism:
 - Spark 4's JDBC writer checks whether a table exists by querying it, and only accepts the
   failure as "not found" if the driver reports a standard SQLSTATE. sqlite-jdbc doesn't, so
   letting Spark create the tables (mode "overwrite" / "errorifexists") raises instead.

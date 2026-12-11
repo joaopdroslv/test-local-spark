@@ -5,7 +5,6 @@ description = "Local PySpark sales pipeline, evolved step by step toward product
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "boto3>=1.44.23",
     "pyspark>=4.2.0",
 ]
 
@@ -15,22 +14,33 @@ dependencies = [
 requires = ["uv_build>=0.13.8,<0.14.0"]
 build-backend = "uv_build"
 
+# The simulated source systems (sources/*) are separate packages of the same uv workspace:
+# one uv.lock for all, each with its own dependencies (the producer doesn't get pyspark).
+# `uv sync --all-packages` installs them all
+[tool.uv.workspace]
+members = ["sources/*"]
+
+[tool.uv.sources]
+rees46-producer = { workspace = true }
+
 [dependency-groups]
 dev = [
     "chispa>=0.12.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    # tests/test_schemas.py checks that what the producer writes reads with the landing schema
+    "rees46-producer",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "sources"]
 # importlib: tests import the installed package (src layout), never files from the CWD
 addopts = ["--import-mode=importlib", "-ra"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["src"]
+src = ["src", "sources/producer/src", "sources/erp/src"]
 
 [tool.ruff.lint]
 # E/F: pycodestyle + pyflakes, I: import sorting (replaces isort),

@@ -16,10 +16,6 @@ Every variable is prefixed with SALES_PIPELINE_ to avoid clashing with other too
     SALES_PIPELINE_LAKE_ENDPOINT   S3 API of the lake (default: http://host.docker.internal:9100)
     SALES_PIPELINE_LAKE_ACCESS_KEY lake credentials (default: the local RustFS ones of
     SALES_PIPELINE_LAKE_SECRET_KEY   docker-compose.yml, which reads the same two variables)
-    SALES_PIPELINE_PRODUCER_SPEEDUP  replay speed of the producer: 1 = real time, 60 = one
-                                     source hour per minute (default: 1)
-    SALES_PIPELINE_PRODUCER_FLUSH_INTERVAL_SECONDS
-                                     how often the producer writes a batch (default: 60)
 
 Paths are plain strings, not pathlib.Path: from Step 5 on they become object storage
 URIs (s3a://bucket/...), which Path cannot represent.
@@ -63,9 +59,6 @@ class Settings:
     lake_access_key: str
     # repr=False: a logged or printed Settings must never show the secret
     lake_secret_key: str = field(repr=False)
-    # The replay producer (TODO 5.5); see sales_pipeline/producer.py
-    producer_speedup: float = 1.0
-    producer_flush_interval_seconds: float = 60.0
 
     @property
     def rees46_dir(self) -> str:
@@ -76,11 +69,6 @@ class Settings:
     def erp_db_path(self) -> str:
         """The simulated ERP database (SQLite file): another source system."""
         return f"{self.data_dir}/source/erp/erp.db"
-
-    @property
-    def producer_state_path(self) -> str:
-        """Where the replay producer keeps its position (a local file, not the lake)."""
-        return f"{self.data_dir}/producer/state.json"
 
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
@@ -103,6 +91,4 @@ def load_settings() -> Settings:
         lake_endpoint=_env("LAKE_ENDPOINT", DEFAULT_LAKE_ENDPOINT).rstrip("/"),
         lake_access_key=_env("LAKE_ACCESS_KEY", "sales-pipeline"),
         lake_secret_key=_env("LAKE_SECRET_KEY", "sales-pipeline-secret"),
-        producer_speedup=float(_env("PRODUCER_SPEEDUP", "1")),
-        producer_flush_interval_seconds=float(_env("PRODUCER_FLUSH_INTERVAL_SECONDS", "60")),
     )

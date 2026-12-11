@@ -1,6 +1,6 @@
 # Data contract: landing events
 
-**Version 1** · producer: the REES46 replay (`sales_pipeline/producer.py`, TODO 5.5) · consumer: the bronze job (TODO 6.1)
+**Version 1** · producer: the REES46 replay (`sources/producer/`, TODO 5.5) · consumer: the bronze job (TODO 6.1)
 
 What the producer delivers to the `landing` bucket, and what the pipeline may rely on. The
 events are the REES46 source rows (profiled in TODO 4.2), replayed as if they happened now.
@@ -16,7 +16,7 @@ s3://landing/events/date=YYYY-MM-DD/hour=HH/batch-<YYYYMMDDTHHMMSSZ>-<NNNNNN>.js
 - One object per **batch**: gzipped JSON Lines, UTF-8, one event (a JSON object) per line.
 - `date` / `hour` and the timestamp in the name are the batch's `sent_at` (UTC): the layout
   follows **arrival time**, not event time. `NNNNNN` is the producer's batch counter.
-- A batch is written every `SALES_PIPELINE_PRODUCER_FLUSH_INTERVAL_SECONDS` (default 60; none
+- A batch is written every `PRODUCER_FLUSH_INTERVAL_SECONDS` (default 60; none
   when no event is due).
 
 ## Fields
@@ -26,7 +26,7 @@ Every field is present in every event; an unknown value is JSON `null`, never a 
 | Field | Spark type | Nullable | JSON | Rule |
 |---|---|---|---|---|
 | `event_id` | `string` | no | string | `<source month>:<line>`, e.g. `2019-Oct:17` (line of the source file, header excluded: 1 = the first data line). Unique per source row; the same when an event is re-sent |
-| `event_time` | `timestamp` | no | string | ISO-8601 UTC, milliseconds (`2026-12-10T15:39:51.250Z`). The source time shifted into the replay: `replay_start + (source_time - source_start) / SPEEDUP` (`SALES_PIPELINE_PRODUCER_SPEEDUP`, default 1 = real time). A producer restart starts a new replay clock at the next event: `event_time` jumps over the downtime |
+| `event_time` | `timestamp` | no | string | ISO-8601 UTC, milliseconds (`2026-12-10T15:39:51.250Z`). The source time shifted into the replay: `replay_start + (source_time - source_start) / SPEEDUP` (`PRODUCER_SPEEDUP`, default 1 = real time). A producer restart starts a new replay clock at the next event: `event_time` jumps over the downtime |
 | `event_type` | `string` | no | string | `view`, `cart`, `remove_from_cart`, `purchase` |
 | `product_id` | `bigint` | no | number | integer |
 | `category_id` | `bigint` | no | number | integer, up to ~2.1e18: beyond 2^53, so readers that parse JSON numbers as doubles (JavaScript, pandas defaults) lose digits; Spark reads it exactly as `bigint` |
@@ -98,11 +98,11 @@ under a new prefix (`events-v2/`) so old and new events never mix.
 
 # Data contract: ERP database
 
-**Version 1** · producer: `jobs/build_erp.py` (TODO 4.4) · consumer: the ERP ingestion (TODO 6.1b)
+**Version 1** · producer: `build-erp`, `sources/erp/` (TODO 4.4) · consumer: the ERP ingestion (TODO 6.1b)
 
 The simulated ERP: what the events never carry (costs, suppliers, weights, the carrier's
 prices). A SQLite file, `data/source/erp/erp.db`, read through JDBC (driver `sqlite-jdbc`,
-URL `jdbc:sqlite:<path>`). Its schema (`SCHEMA_SQL` in `src/sales_pipeline/erp.py`) is the
+URL `jdbc:sqlite:<path>`). Its schema (`SCHEMA_SQL` in `sources/erp/src/simulated_erp/database.py`) is the
 source of truth for types and keys; this section explains it.
 
 ## Tables
@@ -154,7 +154,7 @@ billable weight falls in.
 ## Guarantees and gotchas
 
 - **Deterministic:** rebuilding from the same source files gives the same rows (values are
-  drawn from hashes of the keys, see `transforms/erp.py`).
+  drawn from hashes of the keys, see `simulated_erp/tables.py`).
 - **Foreign keys are declared but not enforced** by SQLite unless a connection enables them
   (Spark's don't): the build checks them with `PRAGMA foreign_key_check`.
 - **Types through JDBC:** `INTEGER` reaches Spark as a 32-bit `int` (so ids that may exceed it

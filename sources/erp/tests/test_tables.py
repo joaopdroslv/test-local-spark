@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from chispa import assert_df_equality
 
-from sales_pipeline.transforms.erp import (
+from simulated_erp.tables import (
     CATEGORY_RULES,
     SHIPPING_RATES,
     SUPPLIER_COUNT,

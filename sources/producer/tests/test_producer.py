@@ -1,17 +1,19 @@
-"""The replay producer: source reading, event format, pacing, position (no lake: a fake sink)."""
+"""The replay producer: source reading, event format, pacing, position (no lake: a fake sink).
+
+That its batches read exactly with the pipeline's schema is checked on the pipeline side,
+where producer and consumer meet: tests/test_schemas.py at the repo root.
+"""
 
 import gzip
 import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from chispa import assert_df_equality
 
-from sales_pipeline.producer import (
+from rees46_producer.producer import (
     Position,
     SourceRow,
     batch_key,
-    encode_batch,
     load_position,
     read_source,
     replay,
@@ -19,7 +21,6 @@ from sales_pipeline.producer import (
     source_files,
     to_event,
 )
-from sales_pipeline.schemas import LANDING_EVENT_SCHEMA
 
 DEFAULT_ROW = {
     "event_time": "2019-10-01 00:00:00 UTC",
@@ -153,37 +154,6 @@ def test_batch_key_follows_the_arrival_time():
     assert batch_key(sent_at, 42) == (
         "events/date=2026-12-10/hour=05/batch-20261210T050709Z-000042.jsonl.gz"
     )
-
-
-def test_a_batch_reads_with_the_contract_schema(spark, tmp_path):
-    row = SourceRow("2019-Oct.csv.gz", 1, SOURCE_START, DEFAULT_ROW | {"price": "0.50"})
-    nulls = SourceRow("2019-Oct.csv.gz", 2, SOURCE_START, DEFAULT_ROW | {"brand": ""})
-    sent_at = REPLAY_START + timedelta(seconds=60)
-    events = [to_event(r, REPLAY_START, sent_at) for r in (row, nulls)]
-    (tmp_path / "batch.jsonl.gz").write_bytes(encode_batch(events))
-
-    actual = spark.read.schema(LANDING_EVENT_SCHEMA).option("mode", "FAILFAST").json(str(tmp_path))
-
-    expected = spark.createDataFrame(
-        [
-            ("2019-Oct:1", "samsung", "0.50"),
-            ("2019-Oct:2", None, "130.76"),
-        ],
-        "event_id string, brand string, price string",
-    ).selectExpr(
-        "event_id",
-        "timestamp'2026-12-10 15:00:00' AS event_time",
-        "'view' AS event_type",
-        "1004856L AS product_id",
-        "2053013555631882655L AS category_id",
-        "'electronics.smartphone' AS category_code",
-        "brand",
-        "CAST(price AS decimal(10,2)) AS price",
-        "543272936L AS user_id",
-        "'8187d148-3c41-46d4-b0c0-9c08cd9dc564' AS user_session",
-        "timestamp'2026-12-10 15:01:00' AS sent_at",
-    )
-    assert_df_equality(actual, expected, ignore_nullable=True)
 
 
 def test_replay_sends_the_rows_that_are_due_at_each_flush():

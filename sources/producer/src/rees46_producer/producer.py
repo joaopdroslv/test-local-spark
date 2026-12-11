@@ -1,6 +1,6 @@
 """Replay producer: the REES46 source files replayed into the landing bucket as live events.
 
-    uv run python -m sales_pipeline.producer [--input DIR] [--state FILE]
+    uv run rees46-producer          (settings: PRODUCER_* environment variables, see config.py)
 
 Reads the source files in event_time order (each file is sorted and the months follow each
 other: TODO 4.2 findings), shifts each event's time so the replay starts "now", and every
@@ -14,11 +14,11 @@ between an upload and the save re-sends that batch (same event_ids) after the re
 SIGTERM / SIGINT stop it cleanly between batches. It exits when the source is exhausted.
 To replay from the beginning again, delete the state file.
 
-No Spark: a small process playing the source system. The sink is a plain function
+No Spark, no dependency on the pipeline (sales_pipeline): a small process playing the
+source system, whose only link to the pipeline is the data contract. The sink is a plain function
 (key, bytes) -> None, so another destination (Kafka, Step 11) is another function.
 """
 
-import argparse
 import csv
 import gzip
 import json
@@ -36,11 +36,10 @@ from pathlib import Path
 import boto3
 from botocore.config import Config
 
-from sales_pipeline.config import Settings, load_settings
-from sales_pipeline.logging_setup import configure_logging
+from rees46_producer.config import Settings, load_settings
 
-# Explicit name: run as "__main__" (see CLAUDE.md, logging conventions)
-logger = logging.getLogger("sales_pipeline.producer")
+# Explicit name: with `python -m` the module runs as "__main__"
+logger = logging.getLogger("rees46_producer.producer")
 
 LANDING_BUCKET = "landing"
 EVENTS_PREFIX = "events"
@@ -244,21 +243,14 @@ def s3_sink(settings: Settings, bucket: str = LANDING_BUCKET) -> Sink:
     return put
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--input", help="folder with the .csv.gz files (default: <data_dir>/source/rees46)"
-    )
-    parser.add_argument("--state", help="position file (default: <data_dir>/producer/state.json)")
-    return parser.parse_args(argv)
-
-
-def main(argv: list[str] | None = None) -> None:
-    args = parse_args(argv)
-    configure_logging()
+def main() -> None:
     settings = load_settings()
-    source = Path(args.input or settings.rees46_dir)
-    state = Path(args.state or settings.producer_state_path)
+    logging.basicConfig(
+        level=settings.log_level,
+        format="%(asctime)s %(levelname)-8s %(name)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    source, state = Path(settings.source_dir), Path(settings.state_path)
 
     # docker stop sends SIGTERM, Ctrl+C SIGINT: finish the current batch, then exit
     stop = threading.Event()
@@ -277,16 +269,16 @@ def main(argv: list[str] | None = None) -> None:
         position,
         LANDING_BUCKET,
         EVENTS_PREFIX,
-        settings.producer_speedup,
-        settings.producer_flush_interval_seconds,
+        settings.speedup,
+        settings.flush_interval_seconds,
     )
     replay(
         read_source(source, position),
         s3_sink(settings),
         position,
         partial(save_position, state),
-        speedup=settings.producer_speedup,
-        flush_interval=settings.producer_flush_interval_seconds,
+        speedup=settings.speedup,
+        flush_interval=settings.flush_interval_seconds,
         clock=lambda: datetime.now(UTC),
         wait=stop.wait,
     )

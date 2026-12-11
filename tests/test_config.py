@@ -22,9 +22,6 @@ def test_defaults_work_in_the_devcontainer(clean_env):
     assert settings.data_dir == "data"
     assert settings.rees46_dir == "data/source/rees46"
     assert settings.erp_db_path == "data/source/erp/erp.db"
-    assert settings.producer_state_path == "data/producer/state.json"
-    assert settings.producer_speedup == 1.0
-    assert settings.producer_flush_interval_seconds == 60.0
     assert settings.spark_master is None
     assert settings.spark_jars == ""  # the devcontainer image sets it; nothing by default
     assert settings.lake_endpoint == "http://host.docker.internal:9100"
@@ -36,16 +33,12 @@ def test_environment_overrides_defaults(clean_env):
     clean_env.setenv("SALES_PIPELINE_LAKE_ENDPOINT", "http://rustfs:9000/")
     clean_env.setenv("SALES_PIPELINE_LAKE_SECRET_KEY", "s3cr3t")
     clean_env.setenv("SALES_PIPELINE_SPARK_MASTER", "local[2]")
-    clean_env.setenv("SALES_PIPELINE_PRODUCER_SPEEDUP", "60")
-    clean_env.setenv("SALES_PIPELINE_PRODUCER_FLUSH_INTERVAL_SECONDS", "2.5")
 
     settings = load_settings()
 
     assert settings.lake_endpoint == "http://rustfs:9000"  # trailing slash removed
     assert settings.lake_secret_key == "s3cr3t"
     assert settings.spark_master == "local[2]"
-    assert settings.producer_speedup == 60.0
-    assert settings.producer_flush_interval_seconds == 2.5
 
 
 def test_lake_uri_builds_s3a_paths(clean_env):

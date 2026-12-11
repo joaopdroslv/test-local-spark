@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from sales_pipeline import erp
+from simulated_erp import database as erp
 
 
 def table_names(path) -> list[str]:

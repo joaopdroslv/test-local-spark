@@ -21,8 +21,8 @@
     "LOCAL_WORKSPACE_FOLDER": "${localWorkspaceFolder}"
   },
 
-  // Install exactly what is pinned in uv.lock
-  "postCreateCommand": "uv sync --frozen",
+  // Install exactly what is pinned in uv.lock: the pipeline and the simulated sources (sources/*)
+  "postCreateCommand": "uv sync --frozen --all-packages",
 
   // Spark UI reachable from the Windows browser
   "forwardPorts": [4040],

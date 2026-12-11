@@ -1,0 +1,16 @@
+[project]
+name = "simulated-erp"
+version = "0.1.0"
+description = "A simulated ERP database (SQLite) derived from the REES46 events: costs, suppliers, weights"
+requires-python = ">=3.13"
+# Spark only to aggregate the source events into a product catalog; nothing from the pipeline
+dependencies = [
+    "pyspark>=4.2.0",
+]
+
+[project.scripts]
+build-erp = "simulated_erp.build:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"

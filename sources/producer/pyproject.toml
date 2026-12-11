@@ -1,0 +1,16 @@
+[project]
+name = "rees46-producer"
+version = "0.1.0"
+description = "Replays the REES46 source files into the lake's landing bucket as live events"
+requires-python = ">=3.13"
+# No pyspark: the producer plays the source system, it is not part of the data platform
+dependencies = [
+    "boto3>=1.44.23",
+]
+
+[project.scripts]
+rees46-producer = "rees46_producer.producer:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"

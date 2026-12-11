@@ -13,7 +13,7 @@ The source data is in place (roadmap Step 4): the REES46 events are downloaded, 
 PySpark 4.x needs Java 17+, so the project runs inside a **devcontainer** (Python 3.13 + OpenJDK 21 + [uv](https://docs.astral.sh/uv/)):
 
 1. Open the folder in VS Code and choose **Reopen in Container** (after changes to `.devcontainer/`, run **Dev Containers: Rebuild Container**).
-2. The container runs `uv sync --frozen` on creation, installing the exact versions in `uv.lock`.
+2. The container runs `uv sync --frozen --all-packages` on creation, installing the exact versions in `uv.lock` (the pipeline and the simulated source systems under `sources/`).
 3. `docker` and `docker compose` work inside the container: they drive the host's Docker (Docker Desktop must be running).
 
 ## Usage
@@ -49,7 +49,7 @@ It is a one-off check and a heavy one: ~1.5 h on 16 cores. Under Docker Desktop,
 The events carry no costs, so a second source simulates the company's ERP: a SQLite database (`data/source/erp/erp.db`) with categories, suppliers, products (unit cost, weight, package dimensions) and the carrier's shipping prices, derived deterministically from the products seen in the events. Build it once after the download (it needs the SQLite JDBC driver baked into the devcontainer image: rebuild the container if it predates it):
 
 ```bash
-uv run python -m sales_pipeline.jobs.build_erp
+uv run build-erp
 ```
 
 ## Infrastructure
@@ -78,14 +78,24 @@ uv run python -m sales_pipeline.jobs.check_lake    # write, list, read back and 
 
 ### Replaying the events into the lake
 
-The producer plays the source system: it reads the downloaded files in time order and, every `SALES_PIPELINE_PRODUCER_FLUSH_INTERVAL_SECONDS`, writes the events that are due as one gzipped JSON Lines object to `s3://landing/events/date=.../hour=.../` (what it delivers is the [data contract](docs/data-contract.md)). Their timestamps are shifted so the replay starts now; `SALES_PIPELINE_PRODUCER_SPEEDUP` makes it faster than real time.
+The producer plays the source system: it reads the downloaded files in time order and, every `PRODUCER_FLUSH_INTERVAL_SECONDS`, writes the events that are due as one gzipped JSON Lines object to `s3://landing/events/date=.../hour=.../` (what it delivers is the [data contract](docs/data-contract.md)). Their timestamps are shifted so the replay starts now; `PRODUCER_SPEEDUP` makes it faster than real time.
 
 ```bash
-uv run python -m sales_pipeline.producer                                   # real time: 3 months of events
-SALES_PIPELINE_PRODUCER_SPEEDUP=60 uv run python -m sales_pipeline.producer   # one source hour per minute
+uv run rees46-producer                          # real time: 3 months of events
+PRODUCER_SPEEDUP=60 uv run rees46-producer      # one source hour per minute
 ```
 
-It remembers how far it got in `data/producer/state.json`, so stopping it (Ctrl+C, `docker stop`) and starting it again continues where it was; delete that file to replay from the beginning. It exits when the source is exhausted. No Spark involved: it is a plain Python process.
+It remembers how far it got in `data/producer/state.json`, so stopping it (Ctrl+C, `docker stop`) and starting it again continues where it was; delete that file to replay from the beginning. It exits when the source is exhausted. No Spark involved: it is a plain Python process, a package of its own (`sources/producer/`), with its own settings:
+
+| Variable | Default | What |
+|---|---|---|
+| `PRODUCER_SPEEDUP` | `1` | replay speed: `1` = real time, `60` = one source hour per minute |
+| `PRODUCER_FLUSH_INTERVAL_SECONDS` | `60` | how often a batch is written |
+| `PRODUCER_SOURCE_DIR` | `data/source/rees46` | the downloaded `.csv.gz` files |
+| `PRODUCER_STATE_PATH` | `data/producer/state.json` | its position |
+| `PRODUCER_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API it writes to |
+| `PRODUCER_LAKE_ACCESS_KEY` / `PRODUCER_LAKE_SECRET_KEY` | the local RustFS ones | lake credentials |
+| `PRODUCER_LOG_LEVEL` | `INFO` | log level |
 
 ## Configuration
 
@@ -102,23 +112,23 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 | `SALES_PIPELINE_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API of the lake; `http://rustfs:9000` from containers on the compose network |
 | `SALES_PIPELINE_LAKE_ACCESS_KEY` | `sales-pipeline` | lake credentials (local RustFS defaults) |
 | `SALES_PIPELINE_LAKE_SECRET_KEY` | `sales-pipeline-secret` | never shown when settings are logged or printed |
-| `SALES_PIPELINE_PRODUCER_SPEEDUP` | `1` | replay speed of the producer: `1` = real time, `60` = one source hour per minute |
-| `SALES_PIPELINE_PRODUCER_FLUSH_INTERVAL_SECONDS` | `60` | how often the producer writes a batch to the lake |
 
 ## Project layout
 
 ```
-src/sales_pipeline/
-  jobs/          entrypoints (profile_source, build_erp, check_lake): arguments, Spark session, reads and writes
+src/sales_pipeline/  the pipeline (the data platform):
+  jobs/          entrypoints (profile_source, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
-  producer.py    the replay producer: source files -> landing bucket (no Spark)
   config.py      settings from environment variables
   spark.py       SparkSession factory
   schemas.py     explicit schemas of the datasets
   logging_setup.py
 scripts/         helper scripts outside the pipeline (dataset download)
-tests/           pytest suite (one shared local SparkSession, chispa for DataFrame comparisons)
+tests/           the pipeline's pytest suite (one shared local SparkSession, chispa for DataFrame comparisons)
+sources/         the simulated source systems, separate packages of a uv workspace (never importing the pipeline):
+  producer/      rees46-producer: replays the source files into the landing bucket (boto3, no Spark)
+  erp/           simulated-erp: builds the ERP database from the source (Spark + SQLite)
 docs/            data-contract.md: the events as they arrive in the lake's landing zone, and the ERP's tables
 data/            local datasets (not versioned)
 ```
@@ -128,6 +138,6 @@ data/            local datasets (not versioned)
 ```bash
 uv run ruff check .            # lint
 uv run ruff format .           # format
-uv run pytest                  # tests (need Java 17+: run them in the devcontainer)
-uv sync                        # after changing pyproject.toml (code changes need no reinstall)
+uv run pytest                  # all tests, pipeline and sources (need Java 17+: run them in the devcontainer)
+uv sync --all-packages         # after changing a pyproject.toml (code changes need no reinstall)
 ```

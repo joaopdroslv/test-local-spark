@@ -2,6 +2,13 @@ version = 1
 revision = 5
 requires-python = ">=3.13"
 
+[manifest]
+members = [
+    "rees46-producer",
+    "sales-pipeline",
+    "simulated-erp",
+]
+
 [[package]]
 name = "boto3"
 version = "1.44.23"
@@ -155,6 +162,17 @@ wheels = [
 ]
 
 [[package]]
+name = "rees46-producer"
+version = "0.1.0"
+source = { editable = "sources/producer" }
+dependencies = [
+    { name = "boto3" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "boto3", specifier = ">=1.44.23" }]
+
+[[package]]
 name = "ruff"
 version = "0.17.6"
 source = { registry = "https://pypi.org/simple" }
@@ -196,7 +214,6 @@ name = "sales-pipeline"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "boto3" },
     { name = "pyspark" },
 ]
 
@@ -204,21 +221,31 @@ dependencies = [
 dev = [
     { name = "chispa" },
     { name = "pytest" },
+    { name = "rees46-producer" },
     { name = "ruff" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "boto3", specifier = ">=1.44.23" },
-    { name = "pyspark", specifier = ">=4.2.0" },
-]
+requires-dist = [{ name = "pyspark", specifier = ">=4.2.0" }]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "chispa", specifier = ">=0.12.0" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "rees46-producer", editable = "sources/producer" },
     { name = "ruff", specifier = ">=0.17.6" },
 ]
+
+[[package]]
+name = "simulated-erp"
+version = "0.1.0"
+source = { editable = "sources/erp" }
+dependencies = [
+    { name = "pyspark" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyspark", specifier = ">=4.2.0" }]
 
 [[package]]
 name = "six"
