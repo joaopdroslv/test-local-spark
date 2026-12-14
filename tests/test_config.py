@@ -48,6 +48,7 @@ def test_lake_uri_builds_s3a_paths(clean_env):
     assert settings.landing_events_uri == "s3a://landing/events"
     assert settings.bronze_events_uri == "s3a://bronze/events"
     assert settings.bronze_erp_uri == "s3a://bronze/erp"
+    assert settings.silver_events_uri == "s3a://silver/events"
     assert settings.lake_uri("landing", "sales", "date=2025-03-13") == (
         "s3a://landing/sales/date=2025-03-13"
     )

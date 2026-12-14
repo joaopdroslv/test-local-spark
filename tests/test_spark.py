@@ -1,4 +1,4 @@
-"""Unit tests of the SparkSession factory helpers (no SparkSession needed)."""
+"""Unit tests of the SparkSession factory and its helpers (only the last test needs Spark)."""
 
 import pytest
 
@@ -32,3 +32,8 @@ def test_s3a_options_follow_the_endpoint_scheme(monkeypatch):
     assert options["spark.hadoop.fs.s3a.endpoint"] == "https://s3.example.com"
     assert options["spark.hadoop.fs.s3a.connection.ssl.enabled"] == "true"
     assert options["spark.hadoop.fs.s3a.path.style.access"] == "true"
+
+
+def test_the_session_time_zone_is_utc(spark):
+    # The test session is built by build_spark, like every job's
+    assert spark.conf.get("spark.sql.session.timeZone") == "UTC"

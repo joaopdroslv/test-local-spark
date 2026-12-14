@@ -1,0 +1,106 @@
+"""Build the silver events table from bronze, recent event days at a time.
+
+    uv run python -m sales_pipeline.jobs.build_silver_events [--days N] [--input URI] [--output URI]
+
+Reads s3a://bronze/events/, keeps the usable rows, each event once (transforms/silver.py),
+and writes s3a://silver/events/, partitioned by `event_date`: the day the event happened
+(UTC), not the day it arrived like bronze, because that is how the analyses query it.
+
+Idempotent like bronze: each run rebuilds the event days it covers (the last N, today
+included) and leaves the older ones alone. A rebuilt day is complete: an event is sent after
+it happens (`sent_at >= event_time`), so all the events of those days are in bronze's
+arrival days from the first one on, and only those arrival days are read. And only those
+event days are written: an event of an older day that arrived after midnight is left out,
+instead of replacing its day with a part of it. An event arriving after its day has left
+the window stays only in bronze (late data, TODO 8.4).
+"""
+
+import argparse
+import logging
+import time
+from datetime import UTC, date, datetime, timedelta
+
+from pyspark.errors import AnalysisException
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+
+from sales_pipeline import lake
+from sales_pipeline.config import load_settings
+from sales_pipeline.logging_setup import configure_logging
+from sales_pipeline.spark import build_spark
+from sales_pipeline.transforms.silver import to_silver_events
+
+# Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
+logger = logging.getLogger("sales_pipeline.jobs.build_silver_events")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=2,
+        help="event days to (re)build, today included (default: 2, today and yesterday)",
+    )
+    parser.add_argument("--input", help="bronze events table (default: s3a://bronze/events)")
+    parser.add_argument("--output", help="silver events table (default: s3a://silver/events)")
+    return parser.parse_args(argv)
+
+
+def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame | None:
+    """The bronze rows of the events that happened on `first_day` or later; None if bronze
+    is empty.
+
+    Two filters: on `_landing_date` (bronze's partition: older arrival days are never
+    opened) and on `event_time` (the events of older days that arrived late).
+    """
+    try:
+        bronze = spark.read.parquet(source)
+    except AnalysisException as error:
+        if error.getCondition() != "PATH_NOT_FOUND":
+            raise
+        return None
+    # Midnight UTC as an aware datetime: the same instant whatever the session time zone
+    first_instant = datetime(first_day.year, first_day.month, first_day.day, tzinfo=UTC)
+    return bronze.filter(
+        (F.col("_landing_date") >= F.lit(first_day)) & (F.col("event_time") >= F.lit(first_instant))
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    configure_logging()
+    settings = load_settings()
+    source = args.input or settings.bronze_events_uri
+    target = args.output or settings.silver_events_uri
+    first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
+
+    spark = build_spark("build-silver-events", settings)
+    try:
+        start = time.time()
+        bronze = read_bronze(spark, source, first_day)
+        if bronze is None:
+            logger.info("Nothing in %s yet", source)
+            return
+        # Replaces the event days built, one file per day
+        lake.overwrite_partitions(to_silver_events(bronze), target, "event_date")
+        logger.info("Wrote %s, event days since %s (%.1fs)", target, first_day, time.time() - start)
+
+        # What the run wrote, read back, next to the bronze rows it came from (both Parquet)
+        written = spark.read.parquet(target).filter(F.col("event_date") >= F.lit(first_day))
+        in_bronze = dict(
+            bronze.groupBy(F.to_date("event_time").alias("day")).count().collect()
+        )  # one row per day
+        for row in written.groupBy("event_date").count().orderBy("event_date").collect():
+            logger.info(
+                "%s: %s events from %s bronze rows (corrupt or duplicate rows dropped)",
+                row["event_date"],
+                row["count"],
+                in_bronze.get(row["event_date"], 0),
+            )
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    main()

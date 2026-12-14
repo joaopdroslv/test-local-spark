@@ -39,9 +39,8 @@ def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
     # The default 200 shuffle partitions would run 200 tasks per groupBy over a handful of
     # rows; 1 keeps each test fast
     session.conf.set("spark.sql.shuffle.partitions", "1")
-    # Fixed time zone, so date/time functions (e.g. date_trunc to month) give the same
-    # result on any machine
-    session.conf.set("spark.sql.session.timeZone", "UTC")
+    # The session time zone is UTC like every job's (build_spark), so date/time functions
+    # give the same result on any machine
 
     yield session
     session.stop()

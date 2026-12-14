@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 scheduled_jobs = {
     "ingest_bronze": "*/5 * * * *",  # every 5 minutes
     "ingest_erp": "0 3 * * *",  # every day at 03:00 UTC (midnight in Brasília)
+    "build_silver_events": "0 * * * *",  # every hour, on the hour
 }
 
 # The rules every job runs under (APScheduler's job options)

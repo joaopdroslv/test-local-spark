@@ -1,0 +1,30 @@
+"""The silver job's input, on a local bronze table: which rows of which days it reads."""
+
+from datetime import date, datetime
+
+from sales_pipeline.jobs.build_silver_events import read_bronze
+
+
+def test_read_bronze_reads_only_the_events_of_the_recent_days(spark, tmp_path):
+    source = str(tmp_path / "events")
+    spark.createDataFrame(
+        [
+            # (event_id, event_time, _landing_date)
+            # Arrived before it happened: impossible, but it shows that older arrival days
+            # are not read at all
+            ("old", datetime(2026, 12, 9, 12, 0), date(2026, 12, 8)),
+            # An event of an older day that arrived just after midnight
+            ("late", datetime(2026, 12, 8, 23, 59, 59, 999000), date(2026, 12, 9)),
+            ("first", datetime(2026, 12, 9, 0, 0), date(2026, 12, 9)),
+            ("today", datetime(2026, 12, 10, 15, 0), date(2026, 12, 10)),
+        ],
+        "event_id string, event_time timestamp, _landing_date date",
+    ).write.partitionBy("_landing_date").parquet(source)
+
+    bronze = read_bronze(spark, source, first_day=date(2026, 12, 9))
+
+    assert sorted(row.event_id for row in bronze.collect()) == ["first", "today"]
+
+
+def test_read_bronze_of_an_empty_bronze_is_none(spark, tmp_path):
+    assert read_bronze(spark, str(tmp_path / "events"), first_day=date(2026, 12, 9)) is None

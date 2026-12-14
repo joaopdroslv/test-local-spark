@@ -6,7 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table. The ERP's tables are snapshotted into bronze too, and a scheduler service runs both on a cadence. Next: silver and gold.
+The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table, and from it into a silver one (valid events, each once). The ERP's tables are snapshotted into bronze too, and a scheduler service runs it all on a cadence. Next: enriching silver with the ERP, then gold.
 
 ## Setup
 
@@ -25,7 +25,7 @@ uv run python scripts/download_rees46.py   # once: the source files (~7.6 GB)
 uv run build-erp                           # once: the simulated ERP database (~10 min; needed from Step 6)
 docker compose up -d                       # the lake (RustFS + buckets), the producer and the scheduler
 docker compose logs -f producer            # a batch of events lands every minute
-docker compose logs -f scheduler           # bronze is refreshed every 5 minutes, the ERP daily
+docker compose logs -f scheduler           # bronze is refreshed every 5 minutes, silver hourly, the ERP daily
 ```
 
 The lake's console (http://localhost:9101, user `sales-pipeline`, password `sales-pipeline-secret`) shows the batches under `landing/events/`. `docker compose stop` pauses everything; `up -d` again continues where the replay was.
@@ -127,17 +127,20 @@ There it remembers how far it got in `data/producer/state.json`, so stopping it 
 
 ## The pipeline
 
-The lake has one bucket per layer. So far the pipeline fills the first one:
+The lake has one bucket per layer. So far the pipeline fills the first two:
 
 ```bash
 uv run python -m sales_pipeline.jobs.ingest_bronze             # landing -> bronze (today and yesterday)
 uv run python -m sales_pipeline.jobs.ingest_bronze --days 7    # catch up on a week (landing keeps 7 days)
 uv run python -m sales_pipeline.jobs.ingest_erp                # today's snapshot of the ERP (needs build-erp)
+uv run python -m sales_pipeline.jobs.build_silver_events       # bronze -> silver (events of today and yesterday)
 ```
 
-In the stack, the `scheduler` service runs them on its own: `ingest_bronze` every 5 minutes and `ingest_erp` every day at 03:00 UTC, both also right after `docker compose up -d`. When each job runs is a cron expression (UTC) in its definition, `src/sales_pipeline/orchestration/jobs.py`; after changing one, `docker compose restart scheduler`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze` bucket of the console. To see more data arrive, `PRODUCER_SPEEDUP=60 docker compose up -d`. The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
+In the stack, the `scheduler` service runs them on its own: `ingest_bronze` every 5 minutes, `build_silver_events` every hour and `ingest_erp` every day at 03:00 UTC, all also right after `docker compose up -d`. When each job runs is a cron expression (UTC) in its definition, `src/sales_pipeline/orchestration/jobs.py`; after changing one, `docker compose restart scheduler`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze` and `silver` buckets of the console. To see more data arrive, `PRODUCER_SPEEDUP=60 docker compose up -d`. The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
 
 **Bronze** (`s3a://bronze/events/`, Parquet, one partition per arrival day) keeps every line that arrived in `landing`, valid or not: the event's fields parsed with the contract's schema, the raw line as received (`_raw`), a `_is_corrupt` flag, and where and when it came from. Running it again rewrites the days it reads, so it never duplicates rows; days that already expired from `landing` stay in bronze.
+
+**Silver** (`s3a://silver/events/`, Parquet, one partition per **event** day, UTC) has the events the business can use: only the valid ones, each once. A batch delivered twice (same `event_id`s) counts once, and so do the dataset's own identical rows (different `event_id`s, every other field equal). Each run rebuilds the event days it covers (today and yesterday by default, `--days N` for more), so it can run again at any time.
 
 The **ERP** is pulled, not pushed: `ingest_erp` reads its four tables straight from the SQLite file (read-only, through JDBC) and keeps one full snapshot per day under `s3a://bronze/erp/<table>/_snapshot_date=.../`, so the lake can tell what a product cost on any past day.
 
@@ -161,7 +164,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 
 ```
 src/sales_pipeline/  the pipeline (the data platform):
-  jobs/          entrypoints (ingest_bronze, ingest_erp, profile_source, check_lake): arguments, Spark session, reads and writes
+  jobs/          entrypoints (ingest_bronze, ingest_erp, build_silver_events, profile_source, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
   orchestration/ runs the jobs on a cadence: jobs.py (which, how often), scheduler.py (APScheduler)

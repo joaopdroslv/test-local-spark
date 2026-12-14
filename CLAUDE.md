@@ -92,6 +92,10 @@ uv run python -m sales_pipeline.jobs.ingest_bronze [--days N] [--input URI] [--o
 uv run python -m sales_pipeline.jobs.ingest_erp [--input DB] [--output URI]
                                                    # today's snapshot of the ERP's 4 tables (JDBC, read-only)
                                                    # -> s3a://bronze/erp/<table>/_snapshot_date=...; idempotent
+uv run python -m sales_pipeline.jobs.build_silver_events [--days N] [--input URI] [--output URI]
+                                                   # bronze -> s3a://silver/events (usable events, each once;
+                                                   # Parquet by event_date, UTC); rebuilds the last N event
+                                                   # days (2): idempotent
 uv run python -m sales_pipeline.jobs.check_lake    # smoke test: Spark writes/lists/reads/deletes on the lake
 uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
                                                    # REES46 Oct-Dec 2019 (.csv.gz, ~7.6 GB) -> data/source/rees46/
@@ -108,7 +112,8 @@ uv run rees46-producer                             # replay the source into s3:/
                                                    # resumes from data/producer/state.json; delete it to restart)
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets + producer
-                                                   # + scheduler (bronze every 5 min, ERP daily 03:00 UTC)
+                                                   # + scheduler (bronze every 5 min, silver hourly, ERP
+                                                   # daily 03:00 UTC)
 docker compose up -d storage-init                  # the lake only (RustFS + buckets), no producer
 docker compose up -d --build producer              # rebuild the producer's image after changing sources/producer
 PRODUCER_SPEEDUP=60 docker compose up -d producer  # (re)create it at another speed (also: .env file)
@@ -162,6 +167,10 @@ Tooling notes:
   - `from_json` with `PERMISSIVE` never drops a line: broken JSON gives all-null fields, a value of the wrong type nulls only that field, an empty line gives a null struct. Add a `_corrupt_record` string field to the schema to know which lines failed (Spark's default `columnNameOfCorruptRecord`). It coerces `"12,50"` into `1250.00` like the JSON reader, unflagged.
   - `mode("overwrite")` on a partitioned table deletes the **whole** table unless `partitionOverwriteMode` is `dynamic` (then only the partitions written are replaced). Works on S3A with the default committer.
   - A missing input path fails when the DataFrame is created (not lazily): `AnalysisException` with `getCondition() == "PATH_NOT_FOUND"`, also for an S3 prefix with no objects.
+- Verified while building silver (6.2a):
+  - Dedup with `row_number()` over `Window.partitionBy(key).orderBy(...)`, keeping row 1: which copy survives is decided by the order, while `dropDuplicates` keeps whatever row it meets first. Nulls in the key group together (two rows with null `brand` are duplicates), like in `groupBy`.
+  - The day of a timestamp (`to_date`, partitions by day) depends on the session time zone, which defaults to the JVM's, i.e. the machine's: `build_spark` pins `spark.sql.session.timeZone` to UTC. A tz-aware Python `datetime` in `F.lit` is an exact instant whatever the session zone.
+  - Rebuilding partitions by **event** day from data read by **arrival** day: read every arrival day from the window's first day on (an event is never sent before it happens) and write only the event days of the window, or an older day's late events replace that day with a part of it.
 - Transformations are pure functions (`DataFrame -> DataFrame`) in `transforms/`, with all I/O kept in the jobs.
 - Jobs get their session from `sales_pipeline.spark.build_spark(app_name)`; never build a `SparkSession` or call `.master()` in job code. The master comes from `SALES_PIPELINE_SPARK_MASTER`, `spark-submit --master`, or Spark's `local[*]` default.
 
@@ -186,7 +195,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `profile_sou
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/transforms/test_source_profile.py` tests `sales_pipeline/transforms/source_profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -214,9 +223,9 @@ _Update this section as steps are completed._
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`jobs/profile_source.py`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-Step 6 so far: bronze (6.1, `jobs/ingest_bronze.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept) and the ERP's daily snapshots in bronze (6.1b, `jobs/ingest_erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`), both run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5).
+Step 6 so far: bronze (6.1, `jobs/ingest_bronze.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept), the ERP's daily snapshots in bronze (6.1b, `jobs/ingest_erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`) and the base of silver (6.2a, `jobs/build_silver_events.py` -> `s3a://silver/events`, Parquet by event day: usable events, deduplicated), all run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5).
 
-**Next:** 6.2, silver events (types, the ERP's product category, dedup). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
+**Next:** 6.2b, silver enrichment (the ERP's product category, category levels, normalized empties, hashed `user_id`). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
 
 **Layout:**
 ```
@@ -234,7 +243,8 @@ docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data)
 src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
                          and credentials (secret excluded from repr); dataset paths (rees46_dir,
-                         erp_db_path); lake tables (landing_events_uri, bronze_events_uri)
+                         erp_db_path); lake tables (landing_events_uri, bronze_events_uri,
+                         bronze_erp_uri, silver_events_uri)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                overwrite_partitions() (Parquet, dynamic partition overwrite, one file per
                          partition); list_files() / delete() on any Spark-readable URI (Hadoop FileSystem)
@@ -243,8 +253,8 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                          in 4 partitions (ERP_TABLES, ERP_BIGINT_COLUMNS, ERP_PARTITIONED_READS)
   schemas.py             explicit StructTypes: REES46_COLUMNS + REES46_CSV_SCHEMA (the source CSV, every column as text);
                          LANDING_EVENT_SCHEMA (the landing events: docs/data-contract.md in code)
-  spark.py               build_spark(app_name): SparkSession factory, no hardcoded master; adds the
-                         jars (expand_jars) and the s3a options (s3a_options)
+  spark.py               build_spark(app_name): SparkSession factory, no hardcoded master, session
+                         time zone UTC; adds the jars (expand_jars) and the s3a options (s3a_options)
   jobs/                  entrypoints, one main() per job, owning all I/O
     check_lake.py          lake smoke test: write 1000 rows to s3a://<bucket>/_lake_check-<id>, list,
                            read back (exceptAll both ways), delete
@@ -254,15 +264,20 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            lake.overwrite_partitions by _landing_date
     ingest_erp.py          the ERP's 4 tables -> bronze/erp/<table>, + _snapshot_date (today) and
                            _ingested_at, lake.overwrite_partitions by _snapshot_date
+    build_silver_events.py bronze -> silver: read_bronze (arrival days and event times of the last N
+                           event days), to_silver_events, lake.overwrite_partitions by event_date
   transforms/            pure functions DataFrame -> DataFrame
     source_profile.py      profiling of the raw REES46 events: parse_events (try_* casts), file_summary,
                            time_order, column_profile (nulls / invalid / approx distinct),
                            duplicate_rows, price_stats, top_values
     bronze.py              to_bronze: landing lines -> contract fields (from_json, PERMISSIVE) + _raw,
                            _is_corrupt, _source_file, _landing_date / _landing_hour, _ingested_at
+    silver.py              to_silver_events: usable bronze rows, deduplicated by event_id (re-sent) then
+                           by CONTENT_COLUMNS (the source's identical rows), first delivered kept
+                           (keep_first: row_number over a window), + event_date
   orchestration/         running the jobs on a cadence (APScheduler; the compose service `scheduler`)
     jobs.py                the job definitions: scheduled_jobs {job: cron, UTC} (ingest_bronze every
-                           5 min, ingest_erp daily 03:00), default_args (max_instances=1, coalesce,
+                           5 min, build_silver_events hourly, ingest_erp daily 03:00), default_args (max_instances=1, coalesce,
                            misfire_grace_time=None), run_job (a job as a subprocess, logs exit code)
     scheduler.py           only runs them: build_scheduler (CronTrigger.from_crontab, UTC, also at
                            startup, **default_args; one at a time), main() with SIGTERM
@@ -271,7 +286,7 @@ tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC jar)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
-  test_spark.py          expand_jars, s3a_options (pure Python)
+  test_spark.py          expand_jars, s3a_options (pure Python); the session time zone is UTC
   test_lake.py           overwrite_partitions replaces only the partitions written; list_files, delete
   test_sources.py        read_erp_table on a tiny SQLite file: bigint ids, 4 partitions without losing
                          rows, small tables in one go, empty table, read-only connection
@@ -281,12 +296,17 @@ tests/                 pytest suite
   transforms/
     test_source_profile.py   one case per profiling function, over raw text events (`make_raw`)
     test_bronze.py           valid, broken, wrong-type, unknown-field, comma-price and empty lines
+    test_silver.py           unusable rows dropped, a re-sent event, identical source rows (nulls
+                             included), which copy is kept, a difference in any field (`make_bronze`)
   orchestration/
-    test_jobs.py             the jobs and their cron from Settings; run_job's command and exit code
+    test_jobs.py             every scheduled job is a job module, every cron parses; run_job's
+                             command and exit code
     test_scheduler.py        next fire time of each cron, run at startup, overlap rules, a wrong cron
                              fails at startup (the scheduler isn't started)
   jobs/
     test_ingest_bronze.py    read_landing on local folders: the day window, an empty landing
+    test_build_silver_events.py  read_bronze on a local table: arrival days, late events of older
+                             days, an empty bronze
 sources/               the simulated source systems: outside the data platform, separate packages of
                        the uv workspace, never importing sales_pipeline (the contract is the link)
   producer/              `rees46-producer` (boto3, no pyspark), console script `rees46-producer`
@@ -364,3 +384,4 @@ Append one line per decision (date, what, why).
 - 2026-12-11: ERP into bronze (6.1b): one reader for every table (`sources.read_erp_table`), a full snapshot per table per day under `_snapshot_date` (idempotent per day, every day kept), the connection read-only (`open_mode=1`). Ids read as `bigint` through `customSchema` (they arrive as `decimal(20,0)` otherwise). `products` read in 4 partitions to learn the partitioned JDBC read, though at 240K rows from a local file it makes no real difference (~11 s for the table, write included). The dynamic-partition-overwrite write is now one helper for both bronze jobs (`lake.overwrite_partitions`).
 - 2026-12-11: Scheduler pulled forward from 10.5 to 6.1c (maintainer's call: see bronze and the ERP ingest run on their own before silver), in a reduced form: APScheduler in a compose service that reuses the devcontainer image with the repo mounted read-only, each job a subprocess with local Spark, one at a time. Rework accepted for 10.5 (cluster, `spark-submit`). `stop_grace_period: 2m` so `docker compose stop` lets a running job finish instead of killing it mid-commit (verified: exit 137 before, 0 after).
 - 2026-12-11: Scheduler code split by the maintainer's taste: `orchestration/jobs.py` holds the job definitions (each job's cron, hard-coded next to it, plus `default_args`, the rules every job runs under, Airflow-style) and `orchestration/scheduler.py` only builds and runs the scheduler. Cron expressions (UTC) because one string reads at a glance (`CronTrigger.from_crontab`); in code, not env vars: when a job runs is part of its definition, changed in a commit. A `jobs.py` next to the `jobs/` package would clash, hence the `orchestration` package.
+- 2026-12-14: Silver events (6.2a, the base; enrichment with the ERP is 6.2b) partitioned by **event day** (`event_date`, UTC), not arrival day like bronze: analyses ask about when things happened. Rebuilt like bronze, a window of recent days with dynamic partition overwrite (`--days`, 2), reading bronze from the window's first arrival day and writing only the window's event days. Two dedups, each keeping the first delivered (`row_number`, deterministic): by `event_id` (re-sent events, which our producer may re-time on restart) and by all the other fields (the source's own identical rows, with distinct ids). Compared field by field instead of a hash: exact, and nothing stored until something needs it (MERGE, 7.3). Rows silver can't use (corrupt, no `event_id` / `event_time`) are left in bronze until the quarantine (6.5). Session time zone pinned to UTC in `build_spark`. Scheduled hourly.
