@@ -27,18 +27,21 @@ def test_defaults_work_in_the_devcontainer(clean_env):
     assert settings.lake_endpoint == "http://host.docker.internal:9100"
     assert settings.lake_access_key == "sales-pipeline"
     assert settings.lake_secret_key == "sales-pipeline-secret"
+    assert settings.user_hash_salt == "sales-pipeline-user-salt"
 
 
 def test_environment_overrides_defaults(clean_env):
     clean_env.setenv("SALES_PIPELINE_LAKE_ENDPOINT", "http://rustfs:9000/")
     clean_env.setenv("SALES_PIPELINE_LAKE_SECRET_KEY", "s3cr3t")
     clean_env.setenv("SALES_PIPELINE_SPARK_MASTER", "local[2]")
+    clean_env.setenv("SALES_PIPELINE_USER_HASH_SALT", "pepper")
 
     settings = load_settings()
 
     assert settings.lake_endpoint == "http://rustfs:9000"  # trailing slash removed
     assert settings.lake_secret_key == "s3cr3t"
     assert settings.spark_master == "local[2]"
+    assert settings.user_hash_salt == "pepper"
 
 
 def test_lake_uri_builds_s3a_paths(clean_env):
@@ -54,8 +57,9 @@ def test_lake_uri_builds_s3a_paths(clean_env):
     )
 
 
-def test_secret_never_shows_in_repr(clean_env):
-    clean_env.setenv("SALES_PIPELINE_LAKE_SECRET_KEY", "do-not-log-me")
+@pytest.mark.parametrize("variable", ["LAKE_SECRET_KEY", "USER_HASH_SALT"])
+def test_secrets_never_show_in_repr(clean_env, variable):
+    clean_env.setenv(ENV_PREFIX + variable, "do-not-log-me")
 
     settings = load_settings()
 

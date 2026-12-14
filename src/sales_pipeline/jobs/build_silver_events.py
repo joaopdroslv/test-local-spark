@@ -2,9 +2,10 @@
 
     uv run python -m sales_pipeline.jobs.build_silver_events [--days N] [--input URI] [--output URI]
 
-Reads s3a://bronze/events/, keeps the usable rows, each event once (transforms/silver.py),
-and writes s3a://silver/events/, partitioned by `event_date`: the day the event happened
-(UTC), not the day it arrived like bronze, because that is how the analyses query it.
+Reads s3a://bronze/events/, keeps the usable rows, each event once, with the category of the
+latest ERP snapshot in s3a://bronze/erp/ and the user hashed (transforms/silver.py), and
+writes s3a://silver/events/, partitioned by `event_date`: the day the event happened (UTC),
+not the day it arrived like bronze, because that is how the analyses query it.
 
 Idempotent like bronze: each run rebuilds the event days it covers (the last N, today
 included) and leaves the older ones alone. A rebuilt day is complete: an event is sent after
@@ -28,7 +29,7 @@ from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.spark import build_spark
-from sales_pipeline.transforms.silver import to_silver_events
+from sales_pipeline.transforms.silver import enrich_events, to_silver_events
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
 logger = logging.getLogger("sales_pipeline.jobs.build_silver_events")
@@ -67,6 +68,24 @@ def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     )
 
 
+def read_latest_snapshot(spark: SparkSession, source: str) -> DataFrame:
+    """The latest daily snapshot of an ERP table in bronze (`source`: bronze/erp/<table>).
+
+    Master data changes slowly: today's categories apply to every event day rebuilt. Fails
+    when there is no snapshot yet (`ingest_erp` hasn't run): silver needs the master data.
+    """
+    try:
+        snapshots = spark.read.parquet(source)
+    except AnalysisException as error:
+        if error.getCondition() != "PATH_NOT_FOUND":
+            raise
+        raise FileNotFoundError(f"No ERP snapshot in {source}: run ingest_erp first") from None
+    latest = snapshots.agg(F.max("_snapshot_date")).first()[0]
+    logger.info("Master data: %s, snapshot of %s", source, latest)
+    # A filter on the partition column: only that day's folder is read
+    return snapshots.filter(F.col("_snapshot_date") == F.lit(latest))
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     configure_logging()
@@ -82,8 +101,13 @@ def main(argv: list[str] | None = None) -> None:
         if bronze is None:
             logger.info("Nothing in %s yet", source)
             return
+        products = read_latest_snapshot(spark, f"{settings.bronze_erp_uri}/products")
+        categories = read_latest_snapshot(spark, f"{settings.bronze_erp_uri}/categories")
+        silver = enrich_events(
+            to_silver_events(bronze), products, categories, settings.user_hash_salt
+        )
         # Replaces the event days built, one file per day
-        lake.overwrite_partitions(to_silver_events(bronze), target, "event_date")
+        lake.overwrite_partitions(silver, target, "event_date")
         logger.info("Wrote %s, event days since %s (%.1fs)", target, first_day, time.time() - start)
 
         # What the run wrote, read back, next to the bronze rows it came from (both Parquet)

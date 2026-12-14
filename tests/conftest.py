@@ -33,6 +33,7 @@ def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
         lake_endpoint="http://lake.invalid:9000",
         lake_access_key="test",
         lake_secret_key="test",
+        user_hash_salt="test",
     )
     session = build_spark("sales-pipeline-tests", settings)
 

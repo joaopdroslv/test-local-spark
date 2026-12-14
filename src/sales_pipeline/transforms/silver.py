@@ -1,6 +1,7 @@
-"""Silver events: the events as the business sees them: valid, typed, each one once.
+"""Silver events: the events as the business sees them: valid, typed, each one once, with
+the company's master data, and no personal data.
 
-From bronze, silver keeps
+`to_silver_events`: from bronze, silver keeps
 - only the rows it can use: not corrupt, with an `event_id` and an `event_time`. The others
   stay in bronze (and go to a quarantine table in TODO 6.5);
 - each event once. Two kinds of duplicates reach bronze:
@@ -13,6 +14,15 @@ From bronze, silver keeps
 - the contract's fields with their types (bronze already parsed them: `event_time` is a
   timestamp, `price` a decimal), `_source_file` (the landing batch the row came from) and
   `event_date`, the UTC day of `event_time`: silver's partition, how analyses query it.
+
+`enrich_events` then
+- takes each product's category from the ERP (the master data), not from the event: the
+  source reclassifies 60% of the products in December, often absurdly (TODO 4.4);
+- splits the category code into levels (`electronics.smartphone` -> `electronics`,
+  `smartphone`);
+- normalizes the free text (brand, category code): trimmed, lowercase, null when empty;
+- replaces `user_id` with `user_hash`, a salted hash: the same user always gets the same
+  hash, so analyses still count and follow users, but silver can't say who they are.
 """
 
 from pyspark.sql import Column, DataFrame, Window
@@ -55,4 +65,69 @@ def to_silver_events(bronze: DataFrame) -> DataFrame:
         "_source_file",
         # The UTC day: build_spark pins the session time zone to UTC
         F.to_date("event_time").alias("event_date"),
+    )
+
+
+# The deepest category code in the ERP has 4 levels (electronics.audio.music_tools.piano)
+CATEGORY_LEVELS = 4
+
+
+def clean_text(text: Column) -> Column:
+    """Trimmed and lowercase; null when nothing is left (`" "` and `""` mean unknown too)."""
+    return F.nullif(F.lower(F.trim(text)), F.lit(""))
+
+
+def enrich_events(
+    events: DataFrame, products: DataFrame, categories: DataFrame, user_hash_salt: str
+) -> DataFrame:
+    """Silver events (`to_silver_events`) + the ERP's category, category levels, clean text,
+    the user hashed.
+
+    `products` and `categories`: one snapshot of each ERP table (at least `product_id`,
+    `category_id` / `category_id`, `category_code`). A product the ERP doesn't know keeps the
+    event's own category. The salt is a secret (Settings.user_hash_salt); note that, as a
+    literal, it shows in the query plan (`explain()`, the Spark UI's SQL tab).
+    """
+    master = products.select("product_id", F.col("category_id").alias("_erp_category_id")).join(
+        categories.select(
+            F.col("category_id").alias("_erp_category_id"),
+            F.col("category_code").alias("_erp_category_code"),
+        ),
+        "_erp_category_id",
+        "left",
+    )
+    # One row per product: small enough to copy whole to every task (a broadcast join),
+    # instead of shuffling the events by product_id to meet it
+    joined = events.join(F.broadcast(master), "product_id", "left")
+    # Every ERP product has a category: a null one means the product isn't in the ERP
+    in_erp = F.col("_erp_category_id").isNotNull()
+    # Not coalesce(): an ERP category without a code is the answer, not a gap to fill with
+    # the event's code (December gives codes to products that had none)
+    category_code = clean_text(
+        F.when(in_erp, F.col("_erp_category_code")).otherwise(F.col("category_code"))
+    )
+    levels = F.split(category_code, r"\.")
+    return joined.select(
+        "event_id",
+        "event_time",
+        "event_type",
+        "product_id",
+        F.when(in_erp, F.col("_erp_category_id"))
+        .otherwise(F.col("category_id"))
+        .alias("category_id"),
+        category_code.alias("category_code"),
+        # try_element_at: null past the last level (element_at raises in ANSI mode)
+        *[
+            F.try_element_at(levels, F.lit(level)).alias(f"category_l{level}")
+            for level in range(1, CATEGORY_LEVELS + 1)
+        ],
+        clean_text(F.col("brand")).alias("brand"),
+        "price",
+        F.sha2(F.concat(F.lit(user_hash_salt), F.col("user_id").cast("string")), 256).alias(
+            "user_hash"
+        ),
+        "user_session",
+        "sent_at",
+        "_source_file",
+        "event_date",
     )

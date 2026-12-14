@@ -99,10 +99,10 @@ services:
     restart: on-failure
 
   # Runs the pipeline's jobs on a cadence (src/sales_pipeline/orchestration/, APScheduler):
-  # ingest_bronze every few minutes, ingest_erp daily, each also once at startup. An early,
-  # reduced version of TODO 10.5: it reuses the devcontainer's image (Java 21 + the s3a and
-  # SQLite JDBC jars) and runs the code of this folder, mounted read-only, with Spark in
-  # local mode inside the container. Code changes take effect on the next run of a job;
+  # ingest_bronze every few minutes, build_silver_events hourly, ingest_erp daily, each
+  # also once at startup. An early, reduced version of TODO 10.5: it reuses the
+  # devcontainer's image (Java 21 + the s3a and SQLite JDBC jars) and runs the code of this
+  # folder, mounted read-only, with Spark in local mode inside the container. Code changes take effect on the next run of a job;
   # dependency changes on `docker compose restart scheduler`.
   scheduler:
     build: .devcontainer
@@ -114,6 +114,7 @@ services:
       SALES_PIPELINE_LAKE_ENDPOINT: http://rustfs:9000
       SALES_PIPELINE_LAKE_ACCESS_KEY: ${SALES_PIPELINE_LAKE_ACCESS_KEY:-sales-pipeline}
       SALES_PIPELINE_LAKE_SECRET_KEY: ${SALES_PIPELINE_LAKE_SECRET_KEY:-sales-pipeline-secret}
+      SALES_PIPELINE_USER_HASH_SALT: ${SALES_PIPELINE_USER_HASH_SALT:-sales-pipeline-user-salt}
       # Spark's console progress bars are for a terminal, noise in `docker compose logs`
       PYSPARK_SUBMIT_ARGS: --conf spark.ui.showConsoleProgress=false pyspark-shell
     volumes:

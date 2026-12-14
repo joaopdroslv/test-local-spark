@@ -114,7 +114,7 @@ source of truth for types and keys; this section explains it.
 | Column | SQLite type | Null | Meaning |
 |---|---|---|---|
 | `category_id` | `BIGINT` PK | no | the events' `category_id` |
-| `category_code` | `TEXT` | yes | the events' code (`electronics.smartphone`), null for ~1/4 of the events |
+| `category_code` | `TEXT` | yes | the events' code (`electronics.smartphone`): the most frequent code its products were first seen with, nulls ignored, so a category whose events often come without a code still has one (checked in TODO 6.2b: 21% of the October events replayed so far have no code of their own but get the ERP's); null for 319 categories never seen with a code |
 | `department` | `TEXT` | no | the code's top level, `unknown` without a code |
 | `margin_min`, `margin_max` | `REAL` | no | target gross margin range of its products (fractions: 0.08 = 8%) |
 | `weight_min_kg`, `weight_max_kg` | `REAL` | no | typical weight range of its products |

@@ -1,12 +1,14 @@
-"""Silver events from bronze rows: which rows are kept, which copy of a duplicate, the columns."""
+"""Silver events from bronze rows: which rows are kept, which copy of a duplicate, the columns;
+then the enrichment: the ERP's category, category levels, clean text, the hashed user."""
 
+import hashlib
 from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
 from chispa import assert_df_equality
 
-from sales_pipeline.transforms.silver import to_silver_events
+from sales_pipeline.transforms.silver import enrich_events, to_silver_events
 
 BRONZE_DDL = (
     "event_id string, event_time timestamp, event_type string, product_id bigint, "
@@ -161,4 +163,130 @@ def test_rows_differing_in_any_field_are_different_events(spark, make_bronze, ch
     assert_silver(
         to_silver_events(make_bronze({}, other)),
         silver_rows(spark, {}, other),
+    )
+
+
+# --- enrich_events ---------------------------------------------------------------------
+
+SALT = "test-salt"
+ENRICHED_DDL = (
+    "event_id string, event_time timestamp, event_type string, product_id bigint, "
+    "category_id bigint, category_code string, category_l1 string, category_l2 string, "
+    "category_l3 string, category_l4 string, brand string, price decimal(10,2), "
+    "user_hash string, user_session string, sent_at timestamp, "
+    "_source_file string, event_date date"
+)
+ENRICHED_COLUMNS = [field.split()[0] for field in ENRICHED_DDL.split(", ")]
+
+# The ERP snapshot: products and their (first seen) category
+ERP_PRODUCTS = [(1004856, 10), (2, 20), (3, 30)]
+ERP_CATEGORIES = [
+    (10, "electronics.smartphone"),
+    (20, None),
+    (30, "electronics.audio.music_tools.piano"),
+]
+
+
+def user_hash(user_id):
+    return hashlib.sha256(f"{SALT}{user_id}".encode()).hexdigest()
+
+
+# DEFAULT_ROW enriched: its product's category in the ERP (10), not the event's own
+DEFAULT_ENRICHED = DEFAULT_ROW | {
+    "event_date": date(2026, 12, 10),
+    "category_id": 10,
+    "category_code": "electronics.smartphone",
+    "category_l1": "electronics",
+    "category_l2": "smartphone",
+    "category_l3": None,
+    "category_l4": None,
+    "user_hash": user_hash(543272936),
+}
+
+
+@pytest.fixture
+def enrich(spark):
+    """enrich_events over silver rows (partial dicts over DEFAULT_ROW) and the ERP above."""
+    products = spark.createDataFrame(ERP_PRODUCTS, "product_id bigint, category_id bigint")
+    categories = spark.createDataFrame(ERP_CATEGORIES, "category_id bigint, category_code string")
+
+    def run(*overrides):
+        return enrich_events(silver_rows(spark, *overrides), products, categories, SALT)
+
+    return run
+
+
+def enriched_rows(spark, *overrides):
+    rows = [
+        tuple((DEFAULT_ENRICHED | override)[name] for name in ENRICHED_COLUMNS)
+        for override in overrides
+    ]
+    return spark.createDataFrame(rows, ENRICHED_DDL)
+
+
+def test_the_category_comes_from_the_erp_not_from_the_event(spark, enrich):
+    # The event says what December's reclassification says (TODO 4.4); the ERP keeps the
+    # category the product was first seen with
+    december = {"category_id": 2053013555631882999, "category_code": "sport.bicycle"}
+
+    assert_silver(enrich(december, {}), enriched_rows(spark, {}, {}))
+
+
+def test_an_erp_category_without_a_code_leaves_the_code_empty(spark, enrich):
+    # The event has a code (December gives codes to products that had none): not used
+    no_code = {
+        "category_id": 20,
+        "category_code": None,
+        "category_l1": None,
+        "category_l2": None,
+    }
+
+    assert_silver(enrich({"product_id": 2}), enriched_rows(spark, {"product_id": 2} | no_code))
+
+
+def test_a_product_the_erp_does_not_know_keeps_the_events_category(spark, enrich):
+    unknown = {"product_id": 99, "category_id": 7, "category_code": " Kids.Toys "}
+
+    assert_silver(
+        enrich(unknown),
+        enriched_rows(
+            spark,
+            unknown | {"category_code": "kids.toys", "category_l1": "kids", "category_l2": "toys"},
+        ),
+    )
+
+
+def test_the_category_code_is_split_into_levels(spark, enrich):
+    piano = {
+        "category_id": 30,
+        "category_code": "electronics.audio.music_tools.piano",
+        "category_l1": "electronics",
+        "category_l2": "audio",
+        "category_l3": "music_tools",
+        "category_l4": "piano",
+    }
+
+    assert_silver(enrich({"product_id": 3}), enriched_rows(spark, {"product_id": 3} | piano))
+
+
+@pytest.mark.parametrize(
+    ("brand", "clean"),
+    [(" Samsung ", "samsung"), ("", None), ("   ", None), (None, None)],
+)
+def test_the_brand_is_trimmed_lowercase_and_null_when_empty(spark, enrich, brand, clean):
+    assert_silver(enrich({"brand": brand}), enriched_rows(spark, {"brand": clean}))
+
+
+def test_the_user_id_is_replaced_by_its_salted_hash(spark, enrich):
+    # sha256(salt + user_id): the same user always gets the same hash, another user another
+    other = {"event_id": "2019-Oct:18", "user_id": 1}
+
+    assert_silver(
+        enrich({}, other, {"event_id": "2019-Oct:19"}),
+        enriched_rows(
+            spark,
+            {},
+            {"event_id": "2019-Oct:18", "user_hash": user_hash(1)},
+            {"event_id": "2019-Oct:19"},
+        ),
     )

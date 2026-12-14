@@ -16,6 +16,8 @@ Every variable is prefixed with SALES_PIPELINE_ to avoid clashing with other too
     SALES_PIPELINE_LAKE_ENDPOINT   S3 API of the lake (default: http://host.docker.internal:9100)
     SALES_PIPELINE_LAKE_ACCESS_KEY lake credentials (default: the local RustFS ones of
     SALES_PIPELINE_LAKE_SECRET_KEY   docker-compose.yml, which reads the same two variables)
+    SALES_PIPELINE_USER_HASH_SALT  secret mixed into the hash of each user_id in silver
+                                   (default: a local one; changing it changes every hash)
 
 Paths are plain strings, not pathlib.Path: from Step 5 on they become object storage
 URIs (s3a://bucket/...), which Path cannot represent.
@@ -59,6 +61,9 @@ class Settings:
     lake_access_key: str
     # repr=False: a logged or printed Settings must never show the secret
     lake_secret_key: str = field(repr=False)
+    # Silver keeps sha256(salt + user_id) instead of the user_id. Secret: without it, hashing
+    # every possible id (a few billion) would map the hashes back to the ids in minutes
+    user_hash_salt: str = field(repr=False)
 
     @property
     def rees46_dir(self) -> str:
@@ -111,4 +116,5 @@ def load_settings() -> Settings:
         lake_endpoint=_env("LAKE_ENDPOINT", DEFAULT_LAKE_ENDPOINT).rstrip("/"),
         lake_access_key=_env("LAKE_ACCESS_KEY", "sales-pipeline"),
         lake_secret_key=_env("LAKE_SECRET_KEY", "sales-pipeline-secret"),
+        user_hash_salt=_env("USER_HASH_SALT", "sales-pipeline-user-salt"),
     )

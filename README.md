@@ -140,7 +140,7 @@ In the stack, the `scheduler` service runs them on its own: `ingest_bronze` ever
 
 **Bronze** (`s3a://bronze/events/`, Parquet, one partition per arrival day) keeps every line that arrived in `landing`, valid or not: the event's fields parsed with the contract's schema, the raw line as received (`_raw`), a `_is_corrupt` flag, and where and when it came from. Running it again rewrites the days it reads, so it never duplicates rows; days that already expired from `landing` stay in bronze.
 
-**Silver** (`s3a://silver/events/`, Parquet, one partition per **event** day, UTC) has the events the business can use: only the valid ones, each once. A batch delivered twice (same `event_id`s) counts once, and so do the dataset's own identical rows (different `event_id`s, every other field equal). Each run rebuilds the event days it covers (today and yesterday by default, `--days N` for more), so it can run again at any time.
+**Silver** (`s3a://silver/events/`, Parquet, one partition per **event** day, UTC) has the events the business can use: only the valid ones, each once. A batch delivered twice (same `event_id`s) counts once, and so do the dataset's own identical rows (different `event_id`s, every other field equal). Each product gets its category from the ERP (the latest snapshot in bronze, so run `ingest_erp` first), split into levels (`category_l1`..`category_l4`); brand and category are lowercase, empty means null; and the user is a salted hash (`user_hash`), never the `user_id`. Each run rebuilds the event days it covers (today and yesterday by default, `--days N` for more), so it can run again at any time. After a change to silver's columns, delete `s3a://silver/events` and rebuild it with `--days N` (plain Parquet can't mix schemas; table formats come in Step 7).
 
 The **ERP** is pulled, not pushed: `ingest_erp` reads its four tables straight from the SQLite file (read-only, through JDBC) and keeps one full snapshot per day under `s3a://bronze/erp/<table>/_snapshot_date=.../`, so the lake can tell what a product cost on any past day.
 
@@ -159,6 +159,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 | `SALES_PIPELINE_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API of the lake; `http://rustfs:9000` from containers on the compose network |
 | `SALES_PIPELINE_LAKE_ACCESS_KEY` | `sales-pipeline` | lake credentials (local RustFS defaults) |
 | `SALES_PIPELINE_LAKE_SECRET_KEY` | `sales-pipeline-secret` | never shown when settings are logged or printed |
+| `SALES_PIPELINE_USER_HASH_SALT` | `sales-pipeline-user-salt` | secret mixed into the hash of each user in silver; changing it changes every hash (rebuild silver); never shown either |
 
 ## Project layout
 
