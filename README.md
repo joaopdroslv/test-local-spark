@@ -6,7 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table, and from it into a silver one (valid events, each once). The ERP's tables are snapshotted into bronze too, and a scheduler service runs it all on a cadence. Next: enriching silver with the ERP, then gold.
+The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table, and from it into silver: the valid events, each once, with the ERP's product categories, and the users' visits built from them. The ERP's tables are snapshotted into bronze too, and a scheduler service runs it all on a cadence. Next: the purchases in silver, then gold.
 
 ## Setup
 
@@ -134,13 +134,16 @@ uv run python -m sales_pipeline.jobs.ingest_bronze             # landing -> bron
 uv run python -m sales_pipeline.jobs.ingest_bronze --days 7    # catch up on a week (landing keeps 7 days)
 uv run python -m sales_pipeline.jobs.ingest_erp                # today's snapshot of the ERP (needs build-erp)
 uv run python -m sales_pipeline.jobs.build_silver_events       # bronze -> silver (events of today and yesterday)
+uv run python -m sales_pipeline.jobs.build_silver_sessions     # silver events -> silver sessions (visits started today and yesterday)
 ```
 
-In the stack, the `scheduler` service runs them on its own: `ingest_bronze` every 5 minutes, `build_silver_events` every hour and `ingest_erp` every day at 03:00 UTC, all also right after `docker compose up -d`. When each job runs is a cron expression (UTC) in its definition, `src/sales_pipeline/orchestration/jobs.py`; after changing one, `docker compose restart scheduler`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze` and `silver` buckets of the console. To see more data arrive, `PRODUCER_SPEEDUP=60 docker compose up -d`. The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
+In the stack, the `scheduler` service runs them on its own: `ingest_bronze` every 5 minutes, `build_silver_events` every hour, `build_silver_sessions` 10 minutes later (it reads what the events job wrote) and `ingest_erp` every day at 03:00 UTC, all also right after `docker compose up -d`. When each job runs is a cron expression (UTC) in its definition, `src/sales_pipeline/orchestration/jobs.py`; after changing one, `docker compose restart scheduler`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze` and `silver` buckets of the console. To see more data arrive, `PRODUCER_SPEEDUP=60 docker compose up -d`. The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
 
 **Bronze** (`s3a://bronze/events/`, Parquet, one partition per arrival day) keeps every line that arrived in `landing`, valid or not: the event's fields parsed with the contract's schema, the raw line as received (`_raw`), a `_is_corrupt` flag, and where and when it came from. Running it again rewrites the days it reads, so it never duplicates rows; days that already expired from `landing` stay in bronze.
 
 **Silver** (`s3a://silver/events/`, Parquet, one partition per **event** day, UTC) has the events the business can use: only the valid ones, each once. A batch delivered twice (same `event_id`s) counts once, and so do the dataset's own identical rows (different `event_id`s, every other field equal). Each product gets its category from the ERP (the latest snapshot in bronze, so run `ingest_erp` first), split into levels (`category_l1`..`category_l4`); brand and category are lowercase, empty means null; and the user is a salted hash (`user_hash`), never the `user_id`. Each run rebuilds the event days it covers (today and yesterday by default, `--days N` for more), so it can run again at any time. After a change to silver's columns, delete `s3a://silver/events` and rebuild it with `--days N` (plain Parquet can't mix schemas; table formats come in Step 7).
+
+**Silver sessions** (`s3a://silver/sessions/`, one partition per day a visit started) has one row per **visit**: a user's events in one `user_session` with no gap over 30 minutes (the dataset's session ids can come back days later, so they are cut into visits), with its start, end, duration, events by type, revenue and whether it bought. `session_id` is a hash of the user, the session and the start. It rebuilds the visits of today and yesterday, reading one more day of events so a visit that crossed midnight is whole.
 
 The **ERP** is pulled, not pushed: `ingest_erp` reads its four tables straight from the SQLite file (read-only, through JDBC) and keeps one full snapshot per day under `s3a://bronze/erp/<table>/_snapshot_date=.../`, so the lake can tell what a product cost on any past day.
 
@@ -165,7 +168,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 
 ```
 src/sales_pipeline/  the pipeline (the data platform):
-  jobs/          entrypoints (ingest_bronze, ingest_erp, build_silver_events, profile_source, check_lake): arguments, Spark session, reads and writes
+  jobs/          entrypoints (ingest_bronze, ingest_erp, build_silver_events, build_silver_sessions, profile_source, check_lake): arguments, Spark session, reads and writes
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks (from Step 6)
   orchestration/ runs the jobs on a cadence: jobs.py (which, how often), scheduler.py (APScheduler)
