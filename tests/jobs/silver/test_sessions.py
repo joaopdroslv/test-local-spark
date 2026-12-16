@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from sales_pipeline.jobs.build_silver_sessions import sessions_since
+from sales_pipeline.jobs.silver.sessions import sessions_since
 
 EVENTS_DDL = (
     "event_id string, event_time timestamp, event_type string, price decimal(10,2), "

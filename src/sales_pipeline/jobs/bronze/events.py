@@ -1,6 +1,6 @@
 """Ingest the landing events into the bronze table (Parquet), recent arrival days at a time.
 
-    uv run python -m sales_pipeline.jobs.ingest_bronze [--days N] [--input URI] [--output URI]
+    uv run python -m sales_pipeline.jobs.bronze.events [--days N] [--input URI] [--output URI]
 
 Reads s3a://landing/events/ (gzipped JSON Lines, docs/data-contract.md) as text, keeps every
 line with its parsed fields (transforms/bronze.py) and writes s3a://bronze/events/,
@@ -30,7 +30,7 @@ from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.bronze import to_bronze
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
-logger = logging.getLogger("sales_pipeline.jobs.ingest_bronze")
+logger = logging.getLogger("sales_pipeline.jobs.bronze.events")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None) -> None:
     # Arrival days are UTC (the producer names the folders after sent_at in UTC)
     first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
 
-    spark = build_spark("ingest-bronze", settings)
+    spark = build_spark("bronze-events", settings)
     try:
         start = time.time()
         lines = read_landing(spark, source, first_day)

@@ -9,8 +9,7 @@ import pytest
 from chispa import assert_df_equality
 from pyspark.sql import DataFrame, SparkSession
 
-from sales_pipeline.schemas import REES46_COLUMNS
-from sales_pipeline.transforms.source_profile import (
+from sales_pipeline.tools.profile_source.profile import (
     column_profile,
     duplicate_rows,
     file_summary,
@@ -19,6 +18,7 @@ from sales_pipeline.transforms.source_profile import (
     time_order,
     top_values,
 )
+from sales_pipeline.tools.profile_source.source import REES46_COLUMNS
 
 # A plausible view event, as text, the way the CSV reader gives it (REES46_CSV_SCHEMA),
 # plus the file it came from (added by the job at read time)

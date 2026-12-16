@@ -1,6 +1,6 @@
 """Build the silver events table from bronze, recent event days at a time.
 
-    uv run python -m sales_pipeline.jobs.build_silver_events [--days N] [--input URI] [--output URI]
+    uv run python -m sales_pipeline.jobs.silver.events [--days N] [--input URI] [--output URI]
 
 Reads s3a://bronze/events/, keeps the usable rows, each event once, with the category of the
 latest ERP snapshot in s3a://bronze/erp/ and the user hashed (transforms/silver.py), and
@@ -32,7 +32,7 @@ from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.silver import enrich_events, to_silver_events
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
-logger = logging.getLogger("sales_pipeline.jobs.build_silver_events")
+logger = logging.getLogger("sales_pipeline.jobs.silver.events")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -72,14 +72,16 @@ def read_latest_snapshot(spark: SparkSession, source: str) -> DataFrame:
     """The latest daily snapshot of an ERP table in bronze (`source`: bronze/erp/<table>).
 
     Master data changes slowly: today's categories apply to every event day rebuilt. Fails
-    when there is no snapshot yet (`ingest_erp` hasn't run): silver needs the master data.
+    when there is no snapshot yet (the bronze.erp job hasn't run): silver needs the master data.
     """
     try:
         snapshots = spark.read.parquet(source)
     except AnalysisException as error:
         if error.getCondition() != "PATH_NOT_FOUND":
             raise
-        raise FileNotFoundError(f"No ERP snapshot in {source}: run ingest_erp first") from None
+        raise FileNotFoundError(
+            f"No ERP snapshot in {source}: run the bronze.erp job first"
+        ) from None
     latest = snapshots.agg(F.max("_snapshot_date")).first()[0]
     logger.info("Master data: %s, snapshot of %s", source, latest)
     # A filter on the partition column: only that day's folder is read
@@ -94,7 +96,7 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.silver_events_uri
     first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
 
-    spark = build_spark("build-silver-events", settings)
+    spark = build_spark("silver-events", settings)
     try:
         start = time.time()
         bronze = read_bronze(spark, source, first_day)

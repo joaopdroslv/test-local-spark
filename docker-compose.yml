@@ -99,8 +99,8 @@ services:
     restart: on-failure
 
   # Runs the pipeline's jobs on a cadence (src/sales_pipeline/orchestration/, APScheduler):
-  # ingest_bronze every few minutes, build_silver_events hourly, ingest_erp daily, each
-  # also once at startup. An early, reduced version of TODO 10.5: it reuses the
+  # bronze.events every few minutes, silver.events and silver.sessions hourly, bronze.erp
+  # daily, each also once at startup. An early, reduced version of TODO 10.5: it reuses the
   # devcontainer's image (Java 21 + the s3a and SQLite JDBC jars) and runs the code of this
   # folder, mounted read-only, with Spark in local mode inside the container. Code changes take effect on the next run of a job;
   # dependency changes on `docker compose restart scheduler`.

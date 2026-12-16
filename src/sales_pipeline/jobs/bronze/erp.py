@@ -1,6 +1,6 @@
 """Snapshot the ERP's tables into bronze (Parquet): one full copy of each table per day.
 
-    uv run python -m sales_pipeline.jobs.ingest_erp [--input DB] [--output URI]
+    uv run python -m sales_pipeline.jobs.bronze.erp [--input DB] [--output URI]
 
 Pull-based ingestion: Spark reads the ERP database directly through JDBC (read-only), nothing
 goes through landing. Each table lands in s3a://bronze/erp/<table>/_snapshot_date=<today>/.
@@ -25,7 +25,7 @@ from sales_pipeline.sources import ERP_TABLES, read_erp_table
 from sales_pipeline.spark import build_spark
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
-logger = logging.getLogger("sales_pipeline.jobs.ingest_erp")
+logger = logging.getLogger("sales_pipeline.jobs.bronze.erp")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.bronze_erp_uri
     snapshot_date = datetime.now(UTC).date()
 
-    spark = build_spark("ingest-erp", settings)
+    spark = build_spark("bronze-erp", settings)
     try:
         for table in ERP_TABLES:
             start = time.time()

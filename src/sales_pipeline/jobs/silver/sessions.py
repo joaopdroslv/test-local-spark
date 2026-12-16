@@ -1,7 +1,6 @@
 """Build the silver sessions table from the silver events, recent days at a time.
 
-    uv run python -m sales_pipeline.jobs.build_silver_sessions [--days N]
-        [--input URI] [--output URI]
+    uv run python -m sales_pipeline.jobs.silver.sessions [--days N] [--input URI] [--output URI]
 
 Reads s3a://silver/events/, cuts each user's sessions into visits (transforms/sessions.py) and
 writes s3a://silver/sessions/, one row per visit, partitioned by `session_date`: the day the
@@ -11,7 +10,7 @@ Idempotent like the events: each run rebuilds the visits that started in the las
 (today included) and leaves the older ones alone. It reads one event day more than it
 writes, so a visit that started the day before the window and went on after midnight is
 seen whole, and left out (its own day is not rewritten); visits last hours at most (7.5 in
-October), so one day is enough. Run it after build_silver_events: it reads what that job wrote.
+October), so one day is enough. Run it after the silver.events job: it reads what that job wrote.
 """
 
 import argparse
@@ -30,7 +29,7 @@ from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.sessions import to_sessions
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
-logger = logging.getLogger("sales_pipeline.jobs.build_silver_sessions")
+logger = logging.getLogger("sales_pipeline.jobs.silver.sessions")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -71,7 +70,7 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.silver_sessions_uri
     first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
 
-    spark = build_spark("build-silver-sessions", settings)
+    spark = build_spark("silver-sessions", settings)
     try:
         start = time.time()
         sessions = sessions_since(spark, source, first_day)

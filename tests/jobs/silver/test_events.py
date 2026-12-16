@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 import pytest
 
-from sales_pipeline.jobs.build_silver_events import read_bronze, read_latest_snapshot
+from sales_pipeline.jobs.silver.events import read_bronze, read_latest_snapshot
 
 
 def test_read_bronze_reads_only_the_events_of_the_recent_days(spark, tmp_path):
@@ -48,5 +48,5 @@ def test_read_latest_snapshot_reads_only_the_latest_day(spark, tmp_path):
 
 
 def test_read_latest_snapshot_without_any_fails(spark, tmp_path):
-    with pytest.raises(FileNotFoundError, match="run ingest_erp first"):
+    with pytest.raises(FileNotFoundError, match="run the bronze.erp job first"):
         read_latest_snapshot(spark, str(tmp_path / "products"))

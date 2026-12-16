@@ -1,6 +1,6 @@
 """Profile the REES46 source files: what the data really looks like, before building on it.
 
-    uv run python -m sales_pipeline.jobs.profile_source [--input DIR] [--top N]
+    uv run python -m sales_pipeline.tools.profile_source [--input DIR] [--top N]
 
 Prints, for the data contract (TODO 4.3): rows per file and event type, time range and
 whether each file is sorted by event_time, nulls / invalid values / distinct values per
@@ -17,9 +17,8 @@ from pyspark.sql import functions as F
 
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
-from sales_pipeline.sources import read_rees46
 from sales_pipeline.spark import build_spark
-from sales_pipeline.transforms.source_profile import (
+from sales_pipeline.tools.profile_source.profile import (
     column_profile,
     duplicate_rows,
     file_summary,
@@ -28,9 +27,10 @@ from sales_pipeline.transforms.source_profile import (
     time_order,
     top_values,
 )
+from sales_pipeline.tools.profile_source.source import read_rees46
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
-logger = logging.getLogger("sales_pipeline.jobs.profile_source")
+logger = logging.getLogger("sales_pipeline.tools.profile_source")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

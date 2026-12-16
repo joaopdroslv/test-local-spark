@@ -6,7 +6,7 @@ adds at read time:
 - `row_id`: the row's position in its file (increasing in file order).
 
 `parse_events()` gives the typed view the other functions use. Everything is a pure
-DataFrame -> DataFrame function; the job (jobs/profile_source.py) reads and shows.
+DataFrame -> DataFrame function; the tool's __main__.py reads and shows.
 
 Spark 4 runs in ANSI mode by default: an invalid cast raises an error instead of returning
 null. Profiling must survive bad values, so it uses the try_* variants (try_cast,
@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 
-from sales_pipeline.schemas import REES46_COLUMNS
+from sales_pipeline.tools.profile_source.source import REES46_COLUMNS
 
 EVENT_TYPES = ("view", "cart", "remove_from_cart", "purchase")
 EVENT_TIME_FORMAT = "yyyy-MM-dd HH:mm:ss z"  # "2019-10-01 00:00:04 UTC"

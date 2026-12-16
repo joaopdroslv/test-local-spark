@@ -1,6 +1,6 @@
 """Smoke test of the lake: Spark writes, lists, reads back and deletes a small dataset.
 
-    uv run python -m sales_pipeline.jobs.check_lake
+    uv run python -m sales_pipeline.tools.check_lake
 
 Run it after changing anything in the lake setup (endpoint, credentials, jars, RustFS
 version). It exits with an error if any step fails, and cleans up after itself.
@@ -19,7 +19,7 @@ from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.spark import build_spark
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
-logger = logging.getLogger("sales_pipeline.jobs.check_lake")
+logger = logging.getLogger("sales_pipeline.tools.check_lake")
 
 ROWS = 1000
 

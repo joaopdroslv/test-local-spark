@@ -3,7 +3,7 @@
 import gzip
 from datetime import date
 
-from sales_pipeline.jobs.ingest_bronze import read_landing
+from sales_pipeline.jobs.bronze.events import read_landing
 
 
 def write_landing(root, day, hour, name, *lines):

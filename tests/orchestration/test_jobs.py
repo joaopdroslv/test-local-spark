@@ -29,8 +29,8 @@ def test_run_job_runs_the_job_module_and_returns_its_exit_code(monkeypatch, capl
     monkeypatch.setattr(jobs.subprocess, "run", fake_run)
 
     with caplog.at_level(logging.INFO, logger="sales_pipeline.orchestration.jobs"):
-        assert jobs.run_job("ingest_bronze") == 3
+        assert jobs.run_job("bronze.events") == 3
 
-    assert calls == [[sys.executable, "-m", "sales_pipeline.jobs.ingest_bronze"]]
+    assert calls == [[sys.executable, "-m", "sales_pipeline.jobs.bronze.events"]]
     assert caplog.records[-1].levelno == logging.ERROR
-    assert "ingest_bronze: finished with exit code 3" in caplog.records[-1].getMessage()
+    assert "bronze.events: finished with exit code 3" in caplog.records[-1].getMessage()
