@@ -18,9 +18,10 @@ scheduled_jobs = {
     "bronze.events": "*/5 * * * *",  # every 5 minutes
     "bronze.erp": "0 3 * * *",  # every day at 03:00 UTC (midnight in Brasília)
     "silver.events": "0 * * * *",  # every hour, on the hour
-    # Every hour, 10 minutes after the events it reads (cron has no "after that job": a time
-    # gap stands in for the dependency)
+    # Every hour, 10 minutes after the events they read (cron has no "after that job": a time
+    # gap stands in for the dependency); one after the other, one job at a time
     "silver.sessions": "10 * * * *",
+    "silver.purchases": "10 * * * *",
 }
 
 # The rules every job runs under (APScheduler's job options)

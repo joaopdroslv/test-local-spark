@@ -100,6 +100,11 @@ class Settings:
         """The silver sessions table, one row per visit (Parquet, by `session_date`)."""
         return self.lake_uri("silver", "sessions")
 
+    @property
+    def silver_purchases_uri(self) -> str:
+        """The silver purchases table, one row per purchase (Parquet, by `event_date`)."""
+        return self.lake_uri("silver", "purchases")
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])

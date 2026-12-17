@@ -100,6 +100,9 @@ uv run python -m sales_pipeline.jobs.silver.sessions [--days N] [--input URI] [-
                                                    # silver events -> s3a://silver/sessions (one row per
                                                    # visit; Parquet by session_date, the start day); rebuilds
                                                    # the visits of the last N days (2), reading one day more
+uv run python -m sales_pipeline.jobs.silver.purchases [--days N] [--input URI] [--output URI]
+                                                   # silver events -> s3a://silver/purchases (one row per
+                                                   # purchase, with its visit; by event_date); last N days (2)
 uv run python -m sales_pipeline.tools.check_lake   # smoke test: Spark writes/lists/reads/deletes on the lake
 uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
                                                    # REES46 Oct-Dec 2019 (.csv.gz, ~7.6 GB) -> data/source/rees46/
@@ -117,7 +120,7 @@ uv run rees46-producer                             # replay the source into s3:/
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets + producer
                                                    # + scheduler (bronze every 5 min, silver events hourly,
-                                                   # sessions 10 min later, ERP daily 03:00 UTC)
+                                                   # sessions + purchases 10 min later, ERP daily 03:00 UTC)
 docker compose up -d storage-init                  # the lake only (RustFS + buckets), no producer
 docker compose up -d --build producer              # rebuild the producer's image after changing sources/producer
 PRODUCER_SPEEDUP=60 docker compose up -d producer  # (re)create it at another speed (also: .env file)
@@ -180,6 +183,9 @@ Tooling notes:
   - Without table statistics Spark's size estimates multiply through joins: the ERP's products (240K rows) joined with its categories was estimated at 4.3 GB, so a join of the events with it was planned as a sort-merge join (both sides shuffled). `F.broadcast()` on the side known to be small gives a broadcast hash join.
   - Plain Parquet doesn't evolve schemas: after changing a table's columns, delete it and rebuild it (or files with the old and new schema get mixed). Table formats handle it (Step 7).
   - A Python value in `F.lit` (e.g. a salt) is part of the query plan: it shows in `explain()` and in the Spark UI's SQL tab.
+- Verified while building purchases (6.3b):
+  - "Did this happen before, in this group?": `max(condition)` over a window framed `rowsBetween(unboundedPreceding, -1)` (every row before the current one); on the first row the frame is empty and `max` is null, so `coalesce(..., False)`. Checked against the same question answered with a join (0 differences on 19,255 purchases).
+  - Writing an empty DataFrame (no purchases yet) leaves a table with no data files, only `_SUCCESS`; plain Parquet keeps its schema inside the data files, so reading that table back fails with `UNABLE_TO_INFER_SCHEMA`. Read it with `spark.read.schema(...)` (found on the stack at startup: the job exited 1). Table formats keep the schema in their metadata (Step 7).
 - Verified while building sessions (6.3a):
   - Sessionizing with window functions: `lag(event_time)` over each session's events in time order flags the events that start a visit (the first, or more than 30 minutes after the previous one), and a running `sum` of the flags (`rowsBetween(unboundedPreceding, currentRow)`) numbers the visits; then a plain `groupBy`. A timestamp minus `F.expr("INTERVAL 30 MINUTES")` compares exactly (milliseconds included); `F.timestamp_diff("SECOND", a, b)` gives whole seconds.
   - The visit number depends on how much of the session a run reads: a key that must stay the same across runs comes from the visit itself (user, session, first event's time), hashed into one `session_id`.
@@ -211,7 +217,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `jobs/silver
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/jobs/silver/test_sessions.py` tests `sales_pipeline/jobs/silver/sessions.py`, `tests/tools/profile_source/test_profile.py` tests `sales_pipeline/tools/profile_source/profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23; 6.3b: 18 of 18).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -239,9 +245,9 @@ _Update this section as steps are completed._
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`tools/profile_source/`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept), the ERP's daily snapshots in bronze (6.1b, `jobs/bronze/erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`) and silver events (6.2, `jobs/silver/events.py` -> `s3a://silver/events`, Parquet by event day: usable events, deduplicated, with the ERP's product category, category levels and a salted hash instead of the `user_id`) and silver sessions (6.3a, `jobs/silver/sessions.py` -> `s3a://silver/sessions`: one row per visit, each user's events of a `user_session` cut after 30 minutes without an event), all run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5).
+Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept), the ERP's daily snapshots in bronze (6.1b, `jobs/bronze/erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`) and silver events (6.2, `jobs/silver/events.py` -> `s3a://silver/events`, Parquet by event day: usable events, deduplicated, with the ERP's product category, category levels and a salted hash instead of the `user_id`), silver sessions (6.3a, `jobs/silver/sessions.py` -> `s3a://silver/sessions`: one row per visit, each user's events of a `user_session` cut after 30 minutes without an event) and silver purchases (6.3b, `jobs/silver/purchases.py` -> `s3a://silver/purchases`: one row per purchase, with its visit and whether the product was viewed / carted before), all run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5).
 
-**Next:** 6.3b, silver purchases (`jobs/silver/purchases.py`). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
+**Next:** 6.4, data quality checks (`quality/checks.py`). 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
 
 **Layout:**
 ```
@@ -260,8 +266,8 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   config.py              Settings from SALES_PIPELINE_* env vars (load_settings()), incl. lake endpoint
                          and credentials (secret excluded from repr); dataset paths (rees46_dir,
                          erp_db_path); lake tables (landing_events_uri, bronze_events_uri,
-                         bronze_erp_uri, silver_events_uri, silver_sessions_uri); user_hash_salt
-                         (secret)
+                         bronze_erp_uri, silver_events_uri, silver_sessions_uri,
+                         silver_purchases_uri); user_hash_salt (secret)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                overwrite_partitions() (Parquet, dynamic partition overwrite, one file per
                          partition); list_files() / delete() on any Spark-readable URI (Hadoop FileSystem)
@@ -283,6 +289,9 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     silver/sessions.py     silver events -> silver sessions: sessions_since (the events from the day
                            before the window, to_sessions, the visits started in the window),
                            lake.overwrite_partitions by session_date
+    silver/purchases.py    silver events -> silver purchases: purchases_since (the events from the
+                           day before the window, to_purchases, the purchases of the window),
+                           lake.overwrite_partitions by event_date
   tools/                 run by hand now and then, not scheduled; each tool's code lives with it
     check_lake.py          lake smoke test: write 1000 rows to s3a://<bucket>/_lake_check-<id>, list,
                            read back (exceptAll both ways), delete
@@ -302,14 +311,18 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            (keep_first: row_number over a window), + event_date; enrich_events:
                            the ERP's category (broadcast join), category_l1..l4, clean_text (brand,
                            code), user_id -> user_hash (sha256 of salt + id)
-    sessions.py            to_sessions: each user's events of a user_session cut into visits after 30
-                           minutes without an event (lag + running sum over a window), one row per
-                           visit (start, end, duration, events by type, revenue, converted),
-                           session_id = sha256 of user, session and start
+    sessions.py            with_visits: each event tagged with its visit (each user's events of a
+                           user_session cut after 30 minutes without an event: lag + running sum
+                           over a window; session_id = sha256 of user, session and start);
+                           to_sessions: one row per visit (start, end, duration, events by type,
+                           revenue, converted)
+    purchases.py           to_purchases: one row per purchase event, with_visits' session_id,
+                           seconds_into_session, viewed_before / carted_before (the same product
+                           earlier in the visit: max over a window framed up to the row before)
   orchestration/         running the jobs on a cadence (APScheduler; the compose service `scheduler`)
     jobs.py                the job definitions: scheduled_jobs {<layer>.<table>: cron, UTC}
-                           (bronze.events every 5 min, silver.events hourly, silver.sessions at
-                           :10, bronze.erp daily 03:00), default_args (max_instances=1, coalesce,
+                           (bronze.events every 5 min, silver.events hourly, silver.sessions and
+                           silver.purchases at :10, bronze.erp daily 03:00), default_args (max_instances=1, coalesce,
                            misfire_grace_time=None), run_job (a job as a subprocess, logs exit code)
     scheduler.py           only runs them: build_scheduler (CronTrigger.from_crontab, UTC, also at
                            startup, **default_args; one at a time), main() with SIGTERM
@@ -334,6 +347,9 @@ tests/                 pytest suite
     test_sessions.py         counts of a visit, the 30-minute cut (counted from the previous event),
                              users and sessions apart, no session, midnight, a stable session_id
                              (`make_events`)
+    test_purchases.py        a purchase's columns and visit, the same session_id as the sessions,
+                             what counts as before (another product, an earlier visit, another
+                             user / session, after it), only purchases, none without a session
   orchestration/
     test_jobs.py             every scheduled job is a job module, every cron parses; run_job's
                              command and exit code
@@ -345,6 +361,8 @@ tests/                 pytest suite
                              days, an empty bronze; read_latest_snapshot: the latest day, none
     silver/test_sessions.py  sessions_since on a local table: a visit crossing into the window
                              is left out whole, older days not read, no events
+    silver/test_purchases.py purchases_since: a purchase after midnight sees its visit's cart of
+                             the day before, older purchases left out, older days not read, no events
   tools/
     profile_source/test_profile.py  one case per profiling function, over raw text events
                              (`make_raw`)
@@ -430,3 +448,4 @@ Append one line per decision (date, what, why).
 - 2026-12-14: Silver enrichment (6.2b) in the same job as 6.2a (`enrich_events` after `to_silver_events`): the ERP's category (latest snapshot in bronze; master data changes slowly), with the event's own only for products the ERP doesn't know, and never its code to fill an ERP category without one. `user_id` replaced by sha256(salt + id) with a secret salt setting: a bare hash of an integer id is reversible by hashing every id. HMAC would be the textbook keyed hash; Spark has no built-in one, and with a secret salt the plain concatenation is enough here. Nulls stay nulls in silver (labels like "unknown" are for gold). Category levels as four columns (the ERP's deepest code). Broadcast hint on the ERP side, because Spark's own estimate would plan a sort-merge join.
 - 2026-12-14: Silver sessions (6.3a) as **visits**: each user's events of a `user_session` cut after 30 minutes without an event (the usual web analytics rule), not the source's session id as is: in October some ids come back days later (17,086 span over 24 hours, up to 30 days), which would make "session duration" meaningless and could never fit a rebuild window; cut, the longest visit lasts 7.5 hours (9.24M ids -> 9.44M visits). One row per visit in `s3a://silver/sessions`, partitioned by the day it started, rebuilt like the events (last `--days`, dynamic partition overwrite), reading one more day of events so a visit crossing midnight is whole (checked on October 1-3: identical to a computation over all the days; without that day 69 visits of the 3rd came out wrong). `session_id` = sha256 of user, session and start, stable whichever older visits a run reads. Scheduled at :10, after the events job (:00), a time gap standing in for the dependency (cron has no "after that job"). 6.3 split in two: purchases (6.3b) come next, in the same job.
 - 2026-12-16: Layout by layer and table, and tools apart (2.11, a refactor; the maintainer's request): `jobs/<layer>/<table>.py` builds `s3a://<layer>/<table>` (`bronze/events`, `bronze/erp`, `silver/events`, `silver/sessions`; scheduler names `<layer>.<table>`), instead of verb names (`ingest_bronze`, `build_silver_events`). Named after what a job produces, not the hop it makes: "bronze into silver" can't tell apart two silver tables, nor name a silver -> silver job like sessions, and every gold mart will be one more file. "Ingest" is kept for what it means (bringing data in), in the docstrings. The hand-run tools (`check_lake`, `profile_source`) moved to `tools/`, each with its own code (profiling functions, the REES46 CSV reader and schema left `transforms/`, `sources.py`, `schemas.py`): what is in `jobs/` is what runs in production. One job per table, so 6.3b's purchases get their own job instead of joining the sessions one. Renamed now because it is cheap: in production a job's name is in the orchestrator's history, alerts and dashboards.
+- 2026-12-16: Silver purchases (6.3b) in their own job (`jobs/silver/purchases.py`, one job per table since 2.11), one row per purchase event: the source has no baskets (76 pairs of purchases in October share a session and a second), so each is an order line, by the day it happened. Each knows its visit by tagging the events with the same function the sessions use (`with_visits`, extracted from `to_sessions`, which stayed identical on October 1-3), not by a time-range join with the sessions table: the same `session_id` by construction and no dependency between the two jobs. What led to the purchase comes from a window over the visit's events of that product, framed up to the row before. A purchase without a `user_session` is kept (a sale all the same) with its visit's columns null.
