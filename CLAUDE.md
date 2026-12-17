@@ -191,9 +191,10 @@ Tooling notes:
   - The visit number depends on how much of the session a run reads: a key that must stay the same across runs comes from the visit itself (user, session, first event's time), hashed into one `session_id`.
   - `sum(when(..., price).otherwise(0))` widens a `decimal(10,2)` sum to `decimal(22,2)` (the `0` is an int, `decimal(10,0)`); `coalesce(sum(when(..., price)), 0)` keeps the sum's own `decimal(20,2)`.
   - Window functions over a whole month are expensive: sessionizing October (42M events, 9.2M sessions) took 48 min in `local[*]` (16 cores, 8 GB), the sort of every session's events plus a shuffle per window. A run over a few days takes a few minutes.
-- Verified while checking quality (6.4a):
+- Verified while checking quality (6.4):
   - A list of reasons per row: `F.array_compact(F.array(*[F.when(broken, name) ...]))`; `when` without `otherwise` is null when its condition is false **or null**, so a rule over a null value never fires, and `array_compact` drops the nulls.
   - A filter drops the rows where its condition is null, not only false: `event_time >= day` silently dropped the rows without an `event_time` before the checks could count them (found on the stack: 1 of 2 corrupt lines counted). Say what a null should do (`recent | F.col("event_time").isNull()`).
+  - A check after a plain Parquet write sees the table as written, but can't undo it: the bad rows are already there when the job fails (the next good run rewrites those days). Table formats let a job write, check, then publish (write-audit-publish, Step 7).
   - Building a `Column` (`F.col`, `F.lit`) needs a running Spark session (`AssertionError` on `SparkContext._active_spark_context` without one): a module can't hold Columns as constants, so rules are returned by a function.
   - A JSON value's text, for rules the parse would hide: `F.regexp_extract("_raw", r'"price"\s*:\s*([^,}\s]+)', 1)` gives the price token as written (`"12,50"` gives `"12`, still not a number). Over the producer's real output (3M events, all 104,339 distinct prices of the source) every price is well-formed: Python's float repr never adds decimals.
 - Transformations are pure functions (`DataFrame -> DataFrame`) in `transforms/`, with all I/O kept in the jobs.
@@ -222,7 +223,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `jobs/silver
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/jobs/silver/test_sessions.py` tests `sales_pipeline/jobs/silver/sessions.py`, `tests/tools/profile_source/test_profile.py` tests `sales_pipeline/tools/profile_source/profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23; 6.3b: 18 of 18; 6.4a: 23 of 23).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23; 6.3b: 18 of 18; 6.4a: 23 of 23; 6.4b: 10 of 10).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -250,9 +251,9 @@ _Update this section as steps are completed._
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`tools/profile_source/`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept), the ERP's daily snapshots in bronze (6.1b, `jobs/bronze/erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`) and silver events (6.2, `jobs/silver/events.py` -> `s3a://silver/events`, Parquet by event day: usable events, deduplicated, with the ERP's product category, category levels and a salted hash instead of the `user_id`), silver sessions (6.3a, `jobs/silver/sessions.py` -> `s3a://silver/sessions`: one row per visit, each user's events of a `user_session` cut after 30 minutes without an event) and silver purchases (6.3b, `jobs/silver/purchases.py` -> `s3a://silver/purchases`: one row per purchase, with its visit and whether the product was viewed / carted before), all run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5). Only rows that pass the data contract's rules enter silver (6.4a, `quality/checks.py`; the silver events job logs how many each rule left out).
+Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept), the ERP's daily snapshots in bronze (6.1b, `jobs/bronze/erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`) and silver events (6.2, `jobs/silver/events.py` -> `s3a://silver/events`, Parquet by event day: usable events, deduplicated, with the ERP's product category, category levels and a salted hash instead of the `user_id`), silver sessions (6.3a, `jobs/silver/sessions.py` -> `s3a://silver/sessions`: one row per visit, each user's events of a `user_session` cut after 30 minutes without an event) and silver purchases (6.3b, `jobs/silver/purchases.py` -> `s3a://silver/purchases`: one row per purchase, with its visit and whether the product was viewed / carted before), all run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5). Only rows that pass the data contract's rules enter silver (6.4a, `quality/checks.py`; the silver events job logs how many each rule left out), and each silver job checks after writing that its key is unique in the days written, failing otherwise (6.4b).
 
-**Next:** 6.4b, unique keys of the silver tables checked after writing them. 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
+**Next:** 6.5, a quarantine table for the rows that fail the checks. 5.7 (injected data issues) comes back once bronze / silver exist. Until gold (6.6) there is no analysis job.
 
 **Layout:**
 ```
@@ -291,13 +292,14 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     silver/events.py       bronze -> silver events: read_bronze (arrival days and event times of the
                            last N event days, and rows without an event_time), log_failures (rows per quality rule broken),
                            read_latest_snapshot (ERP products / categories), to_silver_events +
-                           enrich_events, lake.overwrite_partitions by event_date
+                           enrich_events, lake.overwrite_partitions by event_date, check_unique
+                           (event_id) on the days written, read back
     silver/sessions.py     silver events -> silver sessions: sessions_since (the events from the day
                            before the window, to_sessions, the visits started in the window),
-                           lake.overwrite_partitions by session_date
+                           lake.overwrite_partitions by session_date, check_unique (session_id)
     silver/purchases.py    silver events -> silver purchases: purchases_since (the events from the
                            day before the window, to_purchases, the purchases of the window),
-                           lake.overwrite_partitions by event_date
+                           lake.overwrite_partitions by event_date, check_unique (event_id)
   tools/                 run by hand now and then, not scheduled; each tool's code lives with it
     check_lake.py          lake smoke test: write 1000 rows to s3a://<bucket>/_lake_check-<id>, list,
                            read back (exceptAll both ways), delete
@@ -337,7 +339,8 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            condition), with_failures (+ `_failures`, the names of the rules a row
                            breaks: corrupt, missing_<field>, unknown_event_type, negative_price,
                            malformed_price on the raw line, event_time_after_sent_at),
-                           failure_counts (rows per rule)
+                           failure_counts (rows per rule); duplicate_keys, check_unique (raises
+                           DuplicateKeyError: a key in more than one row of a table)
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC jar)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
@@ -364,7 +367,8 @@ tests/                 pytest suite
   quality/
     test_checks.py           one case per rule (each required field, each event type, raw price
                              tokens, late vs sent before it happened), a corrupt row's single
-                             reason, several rules at once, the counts
+                             reason, several rules at once, the counts; duplicate keys (one or
+                             several columns, nulls), check_unique's message
   orchestration/
     test_jobs.py             every scheduled job is a job module, every cron parses; run_job's
                              command and exit code
@@ -465,3 +469,4 @@ Append one line per decision (date, what, why).
 - 2026-12-16: Layout by layer and table, and tools apart (2.11, a refactor; the maintainer's request): `jobs/<layer>/<table>.py` builds `s3a://<layer>/<table>` (`bronze/events`, `bronze/erp`, `silver/events`, `silver/sessions`; scheduler names `<layer>.<table>`), instead of verb names (`ingest_bronze`, `build_silver_events`). Named after what a job produces, not the hop it makes: "bronze into silver" can't tell apart two silver tables, nor name a silver -> silver job like sessions, and every gold mart will be one more file. "Ingest" is kept for what it means (bringing data in), in the docstrings. The hand-run tools (`check_lake`, `profile_source`) moved to `tools/`, each with its own code (profiling functions, the REES46 CSV reader and schema left `transforms/`, `sources.py`, `schemas.py`): what is in `jobs/` is what runs in production. One job per table, so 6.3b's purchases get their own job instead of joining the sessions one. Renamed now because it is cheap: in production a job's name is in the orchestrator's history, alerts and dashboards.
 - 2026-12-16: Silver purchases (6.3b) in their own job (`jobs/silver/purchases.py`, one job per table since 2.11), one row per purchase event: the source has no baskets (76 pairs of purchases in October share a session and a second), so each is an order line, by the day it happened. Each knows its visit by tagging the events with the same function the sessions use (`with_visits`, extracted from `to_sessions`, which stayed identical on October 1-3), not by a time-range join with the sessions table: the same `session_id` by construction and no dependency between the two jobs. What led to the purchase comes from a window over the visit's events of that product, framed up to the row before. A purchase without a `user_session` is kept (a sale all the same) with its visit's columns null.
 - 2026-12-17: Data quality checks (6.4) split in two: the row rules gate what enters silver (6.4a), the unique keys are checked on the tables written (6.4b). The row rules are the contract's (`quality/checks.py`), applied by silver events to the bronze rows instead of its own "usable" filter, rather than a report next to an unchanged silver: a check that only reports would let `"12,50"`, parsed as 1250.00, into silver. Each row gets `_failures`, every rule it breaks by name (an array, not a flag: the quarantine of 6.5 keeps the reasons); a corrupt row gets that reason alone (its nulls are unreadable, not missing). The required fields come from `LANDING_EVENT_SCHEMA`'s nullability, so the contract has one source. `event_time` gets only the contract's bound (not after `sent_at`): a late event is valid, so there is no lower bound. Rows that fail are only counted and logged (a warning per rule) until 6.5 writes them.
+- 2026-12-17: Unique keys (6.4b) checked by each silver job on the days it has just written, read back (`event_id` in events and purchases, `session_id` in sessions): a duplicate raises `DuplicateKeyError` and the job exits 1, rather than a warning, because unlike a bad input row it means the table itself is wrong (a bug); the message names the table, how many values and the first five. Checked after the write and not before it, on what is really in the table (the write's own behavior included) at the cost of a read; with plain Parquet the bad days stay written until a good run rewrites them (write-audit-publish needs a table format, Step 7). Only the days written are compared: an event re-sent into another day than its first copy is beyond this check (upserts by key, 7.3). Nulls count as a value (two null keys are a duplicate), as in groupBy.

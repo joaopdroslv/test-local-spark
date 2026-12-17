@@ -6,7 +6,8 @@ Reads s3a://bronze/events/, keeps the rows that pass the data quality checks (lo
 many each rule left out), each event once, with the category of the latest ERP snapshot in
 s3a://bronze/erp/ and the user hashed (transforms/silver.py), and writes s3a://silver/events/,
 partitioned by `event_date`: the day the event happened (UTC), not the day it arrived like
-bronze, because that is how the analyses query it.
+bronze, because that is how the analyses query it. Then checks that `event_id` is unique in
+the days written (quality/checks.py): a duplicate fails the job.
 
 Idempotent like bronze: each run rebuilds the event days it covers (the last N, today
 included) and leaves the older ones alone. A rebuilt day is complete: an event is sent after
@@ -29,7 +30,7 @@ from pyspark.sql import functions as F
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
-from sales_pipeline.quality.checks import failure_counts, with_failures
+from sales_pipeline.quality.checks import check_unique, failure_counts, with_failures
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.silver import enrich_events, to_silver_events
 
@@ -139,6 +140,9 @@ def main(argv: list[str] | None = None) -> None:
                 row["count"],
                 in_bronze.get(row["event_date"], 0),
             )
+        # The key, unique in what was written: else the table is wrong, and the job fails
+        check_unique(written, ["event_id"], target)
+        logger.info("Checked: event_id unique in the days written")
     finally:
         spark.stop()
 

@@ -1,9 +1,10 @@
-"""The data contract's rules (docs/data-contract.md), checked on each bronze event row.
+"""Data quality checks: the data contract's rules on each bronze event row, and the unique
+keys of the tables written.
 
-`with_failures` adds `_failures` to bronze rows: the names of the rules a row breaks, empty
-when it breaks none. Silver keeps only the rows with none (`to_silver_events`); the job logs
-how many rows each rule left out (`failure_counts`), and the quarantine (TODO 6.5) will keep
-them with their reasons.
+Row rules (docs/data-contract.md): `with_failures` adds `_failures` to bronze rows, the
+names of the rules a row breaks, empty when it breaks none. Silver keeps only the rows with
+none (`to_silver_events`); the job logs how many rows each rule left out (`failure_counts`),
+and the quarantine (TODO 6.5) will keep them with their reasons.
 
 The rules:
 - `corrupt`: the line isn't a JSON object, or a value doesn't fit its type (bronze's
@@ -19,6 +20,13 @@ The rules:
 - `event_time_after_sent_at`: an event sent before it happened. The contract's only bound on
   `event_time`: a late event (`sent_at` well after it) is valid.
 A rule never fires on a null: a missing value is `missing_<field>`'s business alone.
+
+Table checks: `check_unique` raises when a key that must be unique (`event_id` in silver
+events and purchases, `session_id` in sessions) is in more than one row. A job runs it on
+the days it has just written, read back: a duplicate there means the table is wrong (a bug,
+not a bad input row), so the job fails and someone must look; the next good run rewrites
+those days. Only those days: an event in a day written by another run is not compared (a
+re-sent event that changed day; upserts by key are TODO 7.3).
 """
 
 from pyspark.sql import Column, DataFrame
@@ -70,3 +78,30 @@ def failure_counts(checked: DataFrame) -> DataFrame:
         .agg(F.count("*").alias("rows"))
         .orderBy("rule")
     )
+
+
+class DuplicateKeyError(Exception):
+    """A table has a key that must be unique in more than one row."""
+
+
+def duplicate_keys(table: DataFrame, key: list[str]) -> DataFrame:
+    """The values of `key` found in more than one row of `table`: the key's columns + `rows`,
+    by key. A null is a value like any other (two rows with a null key share it), as in
+    groupBy."""
+    return (
+        table.groupBy(*key).agg(F.count("*").alias("rows")).filter(F.col("rows") > 1).orderBy(*key)
+    )
+
+
+def check_unique(table: DataFrame, key: list[str], name: str) -> None:
+    """Raise DuplicateKeyError if a value of `key` is in more than one row of `table`.
+
+    `name` says which table, in the message; the message shows the first duplicates.
+    """
+    duplicates = duplicate_keys(table, key)
+    first = duplicates.limit(5).collect()  # a few rows
+    if first:
+        examples = ", ".join(str(row.asDict()) for row in first)
+        raise DuplicateKeyError(
+            f"{name}: {duplicates.count()} values of {key} in more than one row, e.g. {examples}"
+        )

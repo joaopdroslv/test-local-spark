@@ -4,7 +4,8 @@
 
 Reads s3a://silver/events/, keeps the purchases, each with its visit and what led to it
 (transforms/purchases.py), and writes s3a://silver/purchases/, partitioned by `event_date`:
-the day of the purchase (UTC).
+the day of the purchase (UTC). Then checks that `event_id` is unique in the days written
+(quality/checks.py): a duplicate fails the job.
 
 Idempotent like the events: each run rebuilds the purchases of the last N days (today
 included) and leaves the older ones alone. It reads one event day more than it writes, so a
@@ -24,6 +25,7 @@ from pyspark.sql import functions as F
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
+from sales_pipeline.quality.checks import check_unique
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.purchases import to_purchases
 
@@ -100,6 +102,9 @@ def main(argv: list[str] | None = None) -> None:
                 row["revenue"],
                 row["carted_before"],
             )
+        # The key, unique in what was written: else the table is wrong, and the job fails
+        check_unique(written, ["event_id"], target)
+        logger.info("Checked: event_id unique in the days written")
     finally:
         spark.stop()
 

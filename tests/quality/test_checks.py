@@ -1,4 +1,5 @@
-"""The data contract's rules on bronze event rows: which rules a row breaks, and the counts."""
+"""The data contract's rules on bronze event rows (which rules a row breaks, the counts), and
+the unique keys of a table."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -6,7 +7,14 @@ from decimal import Decimal
 import pytest
 from chispa import assert_df_equality
 
-from sales_pipeline.quality.checks import REQUIRED_FIELDS, failure_counts, with_failures
+from sales_pipeline.quality.checks import (
+    REQUIRED_FIELDS,
+    DuplicateKeyError,
+    check_unique,
+    duplicate_keys,
+    failure_counts,
+    with_failures,
+)
 
 ROW_DDL = (
     "event_id string, event_time timestamp, event_type string, product_id bigint, "
@@ -185,3 +193,84 @@ def test_no_failures_no_counts(spark):
     bronze = spark.createDataFrame([tuple(DEFAULT_ROW[name] for name in COLUMNS)], ROW_DDL)
 
     assert failure_counts(with_failures(bronze)).count() == 0
+
+
+# ---------------------------------------------------------------- unique keys
+
+TABLE_DDL = "session_id string, user_hash string, events int"
+
+
+def test_duplicate_keys_lists_each_shared_value_once_with_its_rows(spark):
+    table = spark.createDataFrame(
+        [
+            ("b", "u1", 1),
+            ("a", "u1", 2),
+            ("b", "u2", 3),
+            ("c", "u1", 4),
+            ("b", "u3", 5),
+            ("a", "u2", 6),
+        ],
+        TABLE_DDL,
+    )
+
+    expected = spark.createDataFrame([("a", 2), ("b", 3)], "session_id string, rows bigint")
+    assert_df_equality(duplicate_keys(table, ["session_id"]), expected, ignore_nullable=True)
+
+
+def test_a_key_of_several_columns_is_shared_only_when_all_are_equal(spark):
+    table = spark.createDataFrame(
+        [("a", "u1", 1), ("a", "u2", 2), ("b", "u1", 3), ("b", "u1", 4)], TABLE_DDL
+    )
+
+    expected = spark.createDataFrame(
+        [("b", "u1", 2)], "session_id string, user_hash string, rows bigint"
+    )
+    assert_df_equality(
+        duplicate_keys(table, ["session_id", "user_hash"]), expected, ignore_nullable=True
+    )
+
+
+def test_two_null_keys_are_a_duplicate(spark):
+    table = spark.createDataFrame([(None, "u1", 1), (None, "u2", 2)], TABLE_DDL)
+
+    assert [row.asDict() for row in duplicate_keys(table, ["session_id"]).collect()] == [
+        {"session_id": None, "rows": 2}
+    ]
+
+
+def test_check_unique_passes_on_unique_keys(spark):
+    table = spark.createDataFrame([("a", "u1", 1), ("b", "u1", 2)], TABLE_DDL)
+
+    check_unique(table, ["session_id"], "s3a://silver/sessions")  # no exception
+
+
+def test_check_unique_on_an_empty_table_passes(spark):
+    check_unique(spark.createDataFrame([], TABLE_DDL), ["session_id"], "s3a://silver/sessions")
+
+
+def test_check_unique_says_which_table_how_many_values_and_shows_them(spark):
+    table = spark.createDataFrame(
+        [("a", "u1", 1), ("a", "u1", 2), ("b", "u1", 3), ("c", "u1", 4), ("c", "u2", 5)],
+        TABLE_DDL,
+    )
+
+    with pytest.raises(DuplicateKeyError) as error:
+        check_unique(table, ["session_id"], "s3a://silver/sessions")
+
+    assert str(error.value) == (
+        "s3a://silver/sessions: 2 values of ['session_id'] in more than one row, "
+        "e.g. {'session_id': 'a', 'rows': 2}, {'session_id': 'c', 'rows': 2}"
+    )
+
+
+def test_check_unique_shows_only_the_first_five(spark):
+    keys = [f"k{n}" for n in range(7)]
+    table = spark.createDataFrame([(key, "u1", 1) for key in keys * 2], TABLE_DDL)
+
+    with pytest.raises(DuplicateKeyError) as error:
+        check_unique(table, ["session_id"], "t")
+
+    message = str(error.value)
+    assert message.startswith("t: 7 values of ['session_id'] in more than one row, e.g. ")
+    assert message.count("'rows': 2") == 5
+    assert "k4" in message and "k5" not in message

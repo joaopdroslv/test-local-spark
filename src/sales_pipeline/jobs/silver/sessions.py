@@ -4,7 +4,8 @@
 
 Reads s3a://silver/events/, cuts each user's sessions into visits (transforms/sessions.py) and
 writes s3a://silver/sessions/, one row per visit, partitioned by `session_date`: the day the
-visit started (UTC).
+visit started (UTC). Then checks that `session_id` is unique in the days written
+(quality/checks.py): a duplicate fails the job.
 
 Idempotent like the events: each run rebuilds the visits that started in the last N days
 (today included) and leaves the older ones alone. It reads one event day more than it
@@ -25,6 +26,7 @@ from pyspark.sql import functions as F
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
+from sales_pipeline.quality.checks import check_unique
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.sessions import to_sessions
 
@@ -93,6 +95,9 @@ def main(argv: list[str] | None = None) -> None:
                 row["visits"],
                 row["converted"],
             )
+        # The key, unique in what was written: else the table is wrong, and the job fails
+        check_unique(written, ["session_id"], target)
+        logger.info("Checked: session_id unique in the days written")
     finally:
         spark.stop()
 
