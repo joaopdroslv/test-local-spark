@@ -3,8 +3,9 @@ keys of the tables written.
 
 Row rules (docs/data-contract.md): `with_failures` adds `_failures` to bronze rows, the
 names of the rules a row breaks, empty when it breaks none. Silver keeps only the rows with
-none (`to_silver_events`); the job logs how many rows each rule left out (`failure_counts`),
-and the quarantine (TODO 6.5) will keep them with their reasons.
+none (`to_silver_events`); the others go to the quarantine (`to_quarantine`), whole and with
+their reasons, for someone to look at; the job logs how many rows each rule left out
+(`failure_counts`).
 
 The rules:
 - `corrupt`: the line isn't a JSON object, or a value doesn't fit its type (bronze's
@@ -67,6 +68,12 @@ def with_failures(bronze: DataFrame) -> DataFrame:
     broken = F.array_compact(F.array(*[F.when(rule, name) for name, rule in event_rules()]))
     failures = F.when(F.col("_is_corrupt"), F.array(F.lit("corrupt"))).otherwise(broken)
     return bronze.withColumn("_failures", failures)
+
+
+def to_quarantine(bronze: DataFrame) -> DataFrame:
+    """The bronze event rows that break a rule: every bronze column (the raw line, where it
+    came from) + `_failures`. Exactly the rows silver leaves out before deduplicating."""
+    return with_failures(bronze).filter(F.size("_failures") > 0)
 
 
 def failure_counts(checked: DataFrame) -> DataFrame:

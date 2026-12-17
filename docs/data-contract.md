@@ -23,7 +23,7 @@ s3://landing/events/date=YYYY-MM-DD/hour=HH/batch-<YYYYMMDDTHHMMSSZ>-<NNNNNN>.js
 
 Every field is present in every event; an unknown value is JSON `null`, never a missing key.
 The pipeline checks these rules on every event (`src/sales_pipeline/quality/checks.py`): an
-event that breaks one is left out of silver.
+event that breaks one goes to a quarantine table (`s3a://quarantine/events`) instead of silver.
 
 | Field | Spark type | Nullable | JSON | Rule |
 |---|---|---|---|---|

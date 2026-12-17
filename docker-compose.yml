@@ -50,7 +50,9 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        for bucket in landing bronze silver gold; do aws s3 mb s3://$$bucket 2>/dev/null || true; done
+        # quarantine: the event rows that failed the data quality checks, as received (with
+        # their personal data, like bronze: kept out of silver)
+        for bucket in landing bronze silver gold quarantine; do aws s3 mb s3://$$bucket 2>/dev/null || true; done
         set -e
         # landing is a buffer, not an archive: bronze keeps the history (Step 6). Objects
         # expire LANDING_RETENTION_DAYS after they were written (rounded up to the next

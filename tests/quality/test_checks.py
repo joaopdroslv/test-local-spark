@@ -13,6 +13,7 @@ from sales_pipeline.quality.checks import (
     check_unique,
     duplicate_keys,
     failure_counts,
+    to_quarantine,
     with_failures,
 )
 
@@ -169,6 +170,32 @@ def test_every_rule_a_row_breaks_is_listed(failures_of):
     assert failures_of(row) == [
         ["missing_event_id", "unknown_event_type", "negative_price", "malformed_price"]
     ]
+
+
+def test_the_quarantine_has_the_rows_that_break_a_rule_whole_with_their_reasons(spark):
+    rows = [
+        {},
+        {"event_id": "2019-Oct:18", "event_type": "click"},
+        {"event_id": "2019-Oct:19", "_raw": "{not json", "_is_corrupt": True},
+        {"event_id": "2019-Oct:20", "price": Decimal("0.00"), "_raw": raw_line("0")},
+    ]
+    bronze = spark.createDataFrame(
+        [tuple((DEFAULT_ROW | row)[name] for name in COLUMNS) for row in rows], ROW_DDL
+    )
+
+    quarantine = to_quarantine(bronze)
+
+    expected = spark.createDataFrame(
+        [
+            tuple((DEFAULT_ROW | row)[name] for name in COLUMNS) + (failures,)
+            for row, failures in [
+                (rows[1], ["unknown_event_type"]),
+                (rows[2], ["corrupt"]),
+            ]
+        ],
+        f"{ROW_DDL}, _failures array<string>",
+    )
+    assert_df_equality(quarantine, expected, ignore_nullable=True, ignore_row_order=True)
 
 
 def test_failure_counts_by_rule(spark):

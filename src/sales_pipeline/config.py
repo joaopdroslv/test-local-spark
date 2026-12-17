@@ -105,6 +105,12 @@ class Settings:
         """The silver purchases table, one row per purchase (Parquet, by `event_date`)."""
         return self.lake_uri("silver", "purchases")
 
+    @property
+    def quarantine_events_uri(self) -> str:
+        """The bronze event rows that failed the data quality checks, with their reasons
+        (Parquet, by `_landing_date`). A bucket of its own: the rows carry personal data."""
+        return self.lake_uri("quarantine", "events")
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])
