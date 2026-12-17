@@ -2,10 +2,11 @@
 
     uv run python -m sales_pipeline.jobs.silver.events [--days N] [--input URI] [--output URI]
 
-Reads s3a://bronze/events/, keeps the usable rows, each event once, with the category of the
-latest ERP snapshot in s3a://bronze/erp/ and the user hashed (transforms/silver.py), and
-writes s3a://silver/events/, partitioned by `event_date`: the day the event happened (UTC),
-not the day it arrived like bronze, because that is how the analyses query it.
+Reads s3a://bronze/events/, keeps the rows that pass the data quality checks (logging how
+many each rule left out), each event once, with the category of the latest ERP snapshot in
+s3a://bronze/erp/ and the user hashed (transforms/silver.py), and writes s3a://silver/events/,
+partitioned by `event_date`: the day the event happened (UTC), not the day it arrived like
+bronze, because that is how the analyses query it.
 
 Idempotent like bronze: each run rebuilds the event days it covers (the last N, today
 included) and leaves the older ones alone. A rebuilt day is complete: an event is sent after
@@ -28,6 +29,7 @@ from pyspark.sql import functions as F
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.logging_setup import configure_logging
+from sales_pipeline.quality.checks import failure_counts, with_failures
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.silver import enrich_events, to_silver_events
 
@@ -53,7 +55,9 @@ def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     is empty.
 
     Two filters: on `_landing_date` (bronze's partition: older arrival days are never
-    opened) and on `event_time` (the events of older days that arrived late).
+    opened) and on `event_time` (the events of older days that arrived late). A row without
+    an `event_time` (an unreadable line, or the field missing) is read too: it has no day,
+    and the quality checks must see it to count it (and the quarantine, TODO 6.5, to keep it).
     """
     try:
         bronze = spark.read.parquet(source)
@@ -63,8 +67,9 @@ def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame 
         return None
     # Midnight UTC as an aware datetime: the same instant whatever the session time zone
     first_instant = datetime(first_day.year, first_day.month, first_day.day, tzinfo=UTC)
+    recent = F.col("event_time") >= F.lit(first_instant)
     return bronze.filter(
-        (F.col("_landing_date") >= F.lit(first_day)) & (F.col("event_time") >= F.lit(first_instant))
+        (F.col("_landing_date") >= F.lit(first_day)) & (recent | F.col("event_time").isNull())
     )
 
 
@@ -88,6 +93,15 @@ def read_latest_snapshot(spark: SparkSession, source: str) -> DataFrame:
     return snapshots.filter(F.col("_snapshot_date") == F.lit(latest))
 
 
+def log_failures(bronze: DataFrame) -> None:
+    """How many of the bronze rows read break each data quality rule: silver leaves them out."""
+    failures = failure_counts(with_failures(bronze)).collect()  # one row per rule broken
+    if not failures:
+        logger.info("Every bronze row read passes the data quality checks")
+    for row in failures:
+        logger.warning("%s bronze rows left out: %s", row["rows"], row["rule"])
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     configure_logging()
@@ -103,6 +117,7 @@ def main(argv: list[str] | None = None) -> None:
         if bronze is None:
             logger.info("Nothing in %s yet", source)
             return
+        log_failures(bronze)
         products = read_latest_snapshot(spark, f"{settings.bronze_erp_uri}/products")
         categories = read_latest_snapshot(spark, f"{settings.bronze_erp_uri}/categories")
         silver = enrich_events(
@@ -119,7 +134,7 @@ def main(argv: list[str] | None = None) -> None:
         )  # one row per day
         for row in written.groupBy("event_date").count().orderBy("event_date").collect():
             logger.info(
-                "%s: %s events from %s bronze rows (corrupt or duplicate rows dropped)",
+                "%s: %s events from %s bronze rows (duplicates and failed rows left out)",
                 row["event_date"],
                 row["count"],
                 in_bronze.get(row["event_date"], 0),

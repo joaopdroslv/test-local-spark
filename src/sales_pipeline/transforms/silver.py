@@ -2,8 +2,9 @@
 the company's master data, and no personal data.
 
 `to_silver_events`: from bronze, silver keeps
-- only the rows it can use: not corrupt, with an `event_id` and an `event_time`. The others
-  stay in bronze (and go to a quarantine table in TODO 6.5);
+- only the rows that break none of the data contract's rules (`quality.checks`: not corrupt,
+  required fields present, a known event type, a well-formed price >= 0, not sent before it
+  happened). The others stay in bronze (and go to a quarantine table in TODO 6.5);
 - each event once. Two kinds of duplicates reach bronze:
   - **re-sent events**: the same `event_id` delivered again (the contract's at-least-once
     delivery: a batch re-sent after a producer crash, even with a later `event_time`,
@@ -28,6 +29,7 @@ the company's master data, and no personal data.
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 
+from sales_pipeline.quality.checks import with_failures
 from sales_pipeline.schemas import LANDING_EVENT_SCHEMA
 
 EVENT_COLUMNS = LANDING_EVENT_SCHEMA.fieldNames()
@@ -51,11 +53,9 @@ def keep_first(df: DataFrame, key: list[str], order: list[str | Column]) -> Data
 
 def to_silver_events(bronze: DataFrame) -> DataFrame:
     """Bronze event rows -> silver events (no particular order)."""
-    usable = bronze.filter(
-        ~F.col("_is_corrupt") & F.col("event_id").isNotNull() & F.col("event_time").isNotNull()
-    )
+    valid = with_failures(bronze).filter(F.size("_failures") == 0)
     # Re-sent: the copies share the event_id; keep the first delivered
-    once = keep_first(usable, ["event_id"], ["sent_at", "_source_file"])
+    once = keep_first(valid, ["event_id"], ["sent_at", "_source_file"])
     # Source duplicates: no shared id, only the same content. Compared field by field rather
     # than by a hash of the fields: exact, and nothing to store (a stored hash pays off when
     # comparing with rows of other tables or runs, e.g. MERGE in TODO 7.3)

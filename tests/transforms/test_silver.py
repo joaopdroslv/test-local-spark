@@ -42,7 +42,7 @@ DEFAULT_ROW = {
     "user_id": 543272936,
     "user_session": "8187d148-3c41-46d4-b0c0-9c08cd9dc564",
     "sent_at": datetime(2026, 12, 11, 0, 0),
-    "_raw": "{...}",  # not used by silver
+    "_raw": '{"event_id": "2019-Oct:17", "price": 130.76}',  # silver checks its price token
     "_is_corrupt": False,
     "_source_file": FIRST_BATCH,
     "_landing_date": date(2026, 12, 11),
@@ -84,14 +84,25 @@ def test_a_valid_event_keeps_its_fields_and_gets_its_utc_day(spark, make_bronze)
     assert_silver(to_silver_events(make_bronze({})), silver_rows(spark, {}))
 
 
-def test_rows_without_a_usable_event_are_dropped(spark, make_bronze):
-    # Each a different event (its own product), so dropping it is not deduplication
+def test_rows_failing_the_quality_checks_are_dropped(spark, make_bronze):
+    # Each a different event (its own product), so dropping it is not deduplication; one
+    # row per kind of rule (every rule is tested in tests/quality/test_checks.py)
     bronze = make_bronze(
         {},
         # A value of the wrong type: nulled by the parse, the row flagged
         {"event_id": "2019-Oct:18", "product_id": None, "_is_corrupt": True},
         {"event_id": None, "product_id": 2},
         {"event_id": "2019-Oct:19", "event_time": None, "product_id": 3},
+        {"event_id": "2019-Oct:20", "event_type": "click", "product_id": 4},
+        {"event_id": "2019-Oct:21", "price": Decimal("-1.00"), "product_id": 5},
+        # Parsed as 1250.00: only the raw line tells
+        {
+            "event_id": "2019-Oct:22",
+            "price": Decimal("1250.00"),
+            "_raw": '{"price": "12,50"}',
+            "product_id": 6,
+        },
+        {"event_id": "2019-Oct:23", "sent_at": datetime(2026, 12, 10, 23, 58), "product_id": 7},
     )
 
     assert_silver(to_silver_events(bronze), silver_rows(spark, {}))
