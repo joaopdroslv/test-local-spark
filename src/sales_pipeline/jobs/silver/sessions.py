@@ -49,7 +49,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def sessions_since(spark: SparkSession, source: str, first_day: date) -> DataFrame | None:
     """The visits that started on `first_day` or later, from the silver events in `source`;
-    None if there are no events yet.
+    None if there are no events yet (no table, or one without data files, whose schema plain
+    Parquet can't tell).
 
     Reads the events from the day before `first_day` on (a filter on the partition column:
     older days are never opened), so the visits started then are whole and can be told apart.
@@ -57,7 +58,7 @@ def sessions_since(spark: SparkSession, source: str, first_day: date) -> DataFra
     try:
         events = spark.read.parquet(source)
     except AnalysisException as error:
-        if error.getCondition() != "PATH_NOT_FOUND":
+        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
             raise
         return None
     recent = events.filter(F.col("event_date") >= F.lit(first_day - timedelta(days=1)))
@@ -83,8 +84,13 @@ def main(argv: list[str] | None = None) -> None:
         lake.overwrite_partitions(sessions, target, "session_date")
         logger.info("Wrote %s, visits since %s (%.1fs)", target, first_day, time.time() - start)
 
-        # What the run wrote, read back
-        written = spark.read.parquet(target).filter(F.col("session_date") >= F.lit(first_day))
+        # What the run wrote, read back. With the schema given: a first run without visits
+        # leaves a table without data files
+        written = (
+            spark.read.schema(sessions.schema)
+            .parquet(target)
+            .filter(F.col("session_date") >= F.lit(first_day))
+        )
         summary = written.groupBy("session_date").agg(
             F.count("*").alias("visits"), F.count_if("converted").alias("converted")
         )

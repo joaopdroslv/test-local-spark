@@ -68,3 +68,11 @@ def test_read_latest_snapshot_reads_only_the_latest_day(spark, tmp_path):
 def test_read_latest_snapshot_without_any_fails(spark, tmp_path):
     with pytest.raises(FileNotFoundError, match="run the bronze.erp job first"):
         read_latest_snapshot(spark, str(tmp_path / "products"))
+
+
+def test_read_bronze_of_a_bronze_without_data_files_is_none(spark, tmp_path):
+    # What a first bronze run with no landing lines in its window leaves: only _SUCCESS
+    source = str(tmp_path / "events")
+    spark.createDataFrame([], ROWS_DDL).write.partitionBy("_landing_date").parquet(source)
+
+    assert read_bronze(spark, source, first_day=date(2026, 12, 9)) is None

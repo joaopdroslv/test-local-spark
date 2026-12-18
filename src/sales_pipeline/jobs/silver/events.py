@@ -65,7 +65,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame | None:
-    """The bronze rows that arrived on `first_day` or later; None if bronze is empty.
+    """The bronze rows that arrived on `first_day` or later; None if bronze is empty (no
+    table, or one without data files, whose schema plain Parquet can't tell).
 
     A filter on `_landing_date`, bronze's partition: older arrival days are never opened.
     All the rows of the days read, whatever their event time: the quarantine rebuilds those
@@ -75,7 +76,7 @@ def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     try:
         bronze = spark.read.parquet(source)
     except AnalysisException as error:
-        if error.getCondition() != "PATH_NOT_FOUND":
+        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
             raise
         return None
     return bronze.filter(F.col("_landing_date") >= F.lit(first_day))
@@ -152,8 +153,13 @@ def main(argv: list[str] | None = None) -> None:
         lake.overwrite_partitions(quarantine, quarantine_target, "_landing_date")
         logger.info("Wrote %s, arrival days since %s", quarantine_target, first_day)
 
-        # What the run wrote, read back, next to the bronze rows it came from (both Parquet)
-        written = spark.read.parquet(target).filter(F.col("event_date") >= F.lit(first_day))
+        # What the run wrote, read back, next to the bronze rows it came from (both Parquet).
+        # With the schema given: a first run without events leaves a table without data files
+        written = (
+            spark.read.schema(silver.schema)
+            .parquet(target)
+            .filter(F.col("event_date") >= F.lit(first_day))
+        )
         in_bronze = dict(
             events.groupBy(F.to_date("event_time").alias("day")).count().collect()
         )  # one row per day

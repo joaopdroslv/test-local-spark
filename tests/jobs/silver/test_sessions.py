@@ -40,3 +40,11 @@ def test_sessions_since_rebuilds_only_the_visits_started_in_the_window(spark, tm
 
 def test_sessions_since_without_events_is_none(spark, tmp_path):
     assert sessions_since(spark, str(tmp_path / "events"), first_day=date(2026, 12, 9)) is None
+
+
+def test_sessions_since_a_table_written_without_events_is_none(spark, tmp_path):
+    # What the events job leaves when its first run has no events: no data files, only _SUCCESS
+    source = str(tmp_path / "events")
+    spark.createDataFrame([], EVENTS_DDL).write.partitionBy("event_date").parquet(source)
+
+    assert sessions_since(spark, source, first_day=date(2026, 12, 9)) is None

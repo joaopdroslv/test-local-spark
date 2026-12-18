@@ -48,7 +48,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def purchases_since(spark: SparkSession, source: str, first_day: date) -> DataFrame | None:
     """The purchases made on `first_day` or later, from the silver events in `source`; None
-    if there are no events yet.
+    if there are no events yet (no table, or one without data files, whose schema plain Parquet
+    can't tell).
 
     Reads the events from the day before `first_day` on (a filter on the partition column:
     older days are never opened), so a purchase sees the start of a visit begun that day.
@@ -56,7 +57,7 @@ def purchases_since(spark: SparkSession, source: str, first_day: date) -> DataFr
     try:
         events = spark.read.parquet(source)
     except AnalysisException as error:
-        if error.getCondition() != "PATH_NOT_FOUND":
+        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
             raise
         return None
     recent = events.filter(F.col("event_date") >= F.lit(first_day - timedelta(days=1)))

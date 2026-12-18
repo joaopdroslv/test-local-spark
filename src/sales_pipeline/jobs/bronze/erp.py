@@ -55,8 +55,10 @@ def main(argv: list[str] | None = None) -> None:
                 .withColumn("_ingested_at", F.current_timestamp())
             )
             lake.overwrite_partitions(snapshot, f"{target}/{table}", "_snapshot_date")
+            # Read back with the schema: an empty table would leave no data files to read it from
             rows = (
-                spark.read.parquet(f"{target}/{table}")
+                spark.read.schema(snapshot.schema)
+                .parquet(f"{target}/{table}")
                 .filter(F.col("_snapshot_date") == F.lit(snapshot_date))
                 .count()
             )

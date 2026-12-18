@@ -81,14 +81,21 @@ def main(argv: list[str] | None = None) -> None:
         if lines is None:
             logger.info("Nothing in %s yet", source)
             return
+        bronze = to_bronze(lines, F.current_timestamp())
         # Replaces the arrival days read, one file per day (~1.4M events at real time)
-        lake.overwrite_partitions(to_bronze(lines, F.current_timestamp()), target, "_landing_date")
+        lake.overwrite_partitions(bronze, target, "_landing_date")
         logger.info(
             "Wrote %s, arrival days since %s (%.1fs)", target, first_day, time.time() - start
         )
 
-        # What the run wrote, read back from bronze (cheap: Parquet, not gzipped JSON)
-        written = spark.read.parquet(target).filter(F.col("_landing_date") >= F.lit(first_day))
+        # What the run wrote, read back from bronze (cheap: Parquet, not gzipped JSON). With
+        # the schema given: a first run with no lines in its window leaves a table without data
+        # files, and plain Parquet keeps its schema in them only
+        written = (
+            spark.read.schema(bronze.schema)
+            .parquet(target)
+            .filter(F.col("_landing_date") >= F.lit(first_day))
+        )
         for row in (
             written.groupBy("_landing_date")
             .agg(
