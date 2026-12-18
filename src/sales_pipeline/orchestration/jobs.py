@@ -24,6 +24,8 @@ scheduled_jobs = {
     "silver.purchases": "10 * * * *",
     # Gold reads silver purchases: 10 minutes after them
     "gold.daily_sales": "20 * * * *",
+    "gold.top_products": "20 * * * *",
+    "gold.top_customers": "20 * * * *",
     # Reads gold daily sales: 10 minutes after it
     "gold.monthly_category_growth": "30 * * * *",
 }

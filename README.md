@@ -6,7 +6,7 @@ It is a learning project: each improvement is a small, reviewable commit. The ro
 
 ## Current state
 
-The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table, and from it into silver: the events that pass the data contract's rules (data quality checks), each once, with the ERP's product categories, and the users' visits and purchases built from them. Gold has started from the purchases: sales per day, category and brand, and each category's growth month over month. The ERP's tables are snapshotted into bronze too, and a scheduler service runs it all on a cadence. Next: more gold tables (monthly rankings).
+The sources and the lake are in place (roadmap Steps 4-5): the REES46 events are downloaded, profiled with Spark and described by a [data contract](docs/data-contract.md), next to a simulated ERP database with product costs. The lake (RustFS) runs in Docker, and a producer service replays the events into its `landing` bucket as if they were happening now. The pipeline has started (Step 6): the landing events are ingested into a bronze table, and from it into silver: the events that pass the data contract's rules (data quality checks), each once, with the ERP's product categories, and the users' visits and purchases built from them. Gold sums the purchases up: sales per day, category and brand, each category's growth month over month, and each month's top products and customers. The ERP's tables are snapshotted into bronze too, and a scheduler service runs it all on a cadence. Next: more gold tables (funnel, sessions, profitability).
 
 ## Setup
 
@@ -138,11 +138,13 @@ uv run python -m sales_pipeline.jobs.silver.sessions           # silver events -
 uv run python -m sales_pipeline.jobs.silver.purchases          # silver events -> silver purchases (today and yesterday)
 uv run python -m sales_pipeline.jobs.gold.daily_sales          # silver purchases -> gold daily sales (today and yesterday)
 uv run python -m sales_pipeline.jobs.gold.monthly_category_growth   # gold daily sales -> monthly growth by category (whole)
+uv run python -m sales_pipeline.jobs.gold.top_products         # silver purchases -> top 10 products per department (this month)
+uv run python -m sales_pipeline.jobs.gold.top_customers        # silver purchases -> top 100 customers (this month)
 ```
 
 Each job is named after the table it builds: `jobs/<layer>/<table>.py` writes `s3a://<layer>/<table>`.
 
-In the stack, the `scheduler` service runs them on its own: `bronze.events` every 5 minutes, `silver.events` every hour, `silver.sessions` and `silver.purchases` 10 minutes later (they read what the events job wrote), `gold.daily_sales` 10 minutes after those, `gold.monthly_category_growth` 10 minutes after it, and `bronze.erp` every day at 03:00 UTC, all also right after `docker compose up -d`. When each job runs is a cron expression (UTC) in its definition, `src/sales_pipeline/orchestration/jobs.py`; after changing one, `docker compose restart scheduler`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze`, `silver` and `gold` buckets of the console. To see more data arrive, `PRODUCER_SPEEDUP=60 docker compose up -d`. The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
+In the stack, the `scheduler` service runs them on its own: `bronze.events` every 5 minutes, `silver.events` every hour, `silver.sessions` and `silver.purchases` 10 minutes later (they read what the events job wrote), `gold.daily_sales`, `gold.top_products` and `gold.top_customers` 10 minutes after those, `gold.monthly_category_growth` 10 minutes after it, and `bronze.erp` every day at 03:00 UTC, all also right after `docker compose up -d`. When each job runs is a cron expression (UTC) in its definition, `src/sales_pipeline/orchestration/jobs.py`; after changing one, `docker compose restart scheduler`. Each run shows up in `docker compose logs -f scheduler` (start, exit code, duration, plus the job's own logs); the results appear in the `bronze`, `silver` and `gold` buckets of the console. To see more data arrive, `PRODUCER_SPEEDUP=60 docker compose up -d`. The first start installs the pipeline's dependencies into a volume (a minute or two). `docker compose stop` lets a running job finish first.
 
 **Bronze** (`s3a://bronze/events/`, Parquet, one partition per arrival day) keeps every line that arrived in `landing`, valid or not: the event's fields parsed with the contract's schema, the raw line as received (`_raw`), a `_is_corrupt` flag, and where and when it came from. Running it again rewrites the days it reads, so it never duplicates rows; days that already expired from `landing` stay in bronze.
 
@@ -157,6 +159,8 @@ The **ERP** is pulled, not pushed: `bronze.erp` reads its four tables straight f
 **Gold daily sales** (`s3a://gold/daily_sales/`, one partition per `sale_date`) has the purchases and revenue of each day per category (`category_id`, with its `category_code` and department `category_l1`) and brand; a brand or category the data doesn't know is `unknown`. Only measures that add up are stored, so the same table answers per category, per brand or per month by summing; distinct buyers or an average ticket don't add up across rows, so they are computed from the purchases when needed. It rebuilds today and yesterday, and fails if a day, category and brand is in more than one row.
 
 **Gold monthly category growth** (`s3a://gold/monthly_category_growth/`, one file) has each category's purchases and revenue per month (`month` is its first day), the revenue of the month before (`previous_revenue`) and the change in percent (`revenue_growth_pct`). Both are empty when the category sold nothing in the previous calendar month: December is never compared with October. The latest month is the month so far, so its growth compares part of a month with a whole one. It is built from gold daily sales and rebuilt whole on each run (a small table; a month's growth depends on the month before).
+
+**Gold top products** (`s3a://gold/top_products/`) and **top customers** (`s3a://gold/top_customers/`), one partition per `month`, rank each month by revenue: the top 10 products of each department (`category_l1`; a product's labels are those of its last purchase in the month) and the top 100 customers (`user_hash`, with the number of distinct products they bought); `--top N` changes either. Products or customers with the same revenue share a place (`rank`: 1, 2, 2, 4), so a tie at the last place keeps all of them. A month's ranking can't be added up from its days, so each run rebuilds the whole months its window touches (the current month so far, and the previous one in the first days).
 
 ## Configuration
 
@@ -179,7 +183,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 
 ```
 src/sales_pipeline/  the pipeline (the data platform):
-  jobs/          the pipeline's entrypoints, jobs/<layer>/<table>.py (bronze/events, bronze/erp, silver/events, silver/sessions, silver/purchases, gold/daily_sales, gold/monthly_category_growth): arguments, Spark session, reads and writes
+  jobs/          the pipeline's entrypoints, jobs/<layer>/<table>.py (bronze/events, bronze/erp, silver/events, silver/sessions, silver/purchases, gold/daily_sales, gold/monthly_category_growth, gold/top_products, gold/top_customers): arguments, Spark session, reads and writes
   tools/         run by hand now and then, not scheduled: check_lake (lake smoke test), profile_source (profile of the source files)
   transforms/    pure functions DataFrame -> DataFrame (the business logic, no I/O)
   quality/       data quality checks: checks.py (the data contract's rules on each bronze event, unique keys of the tables written)

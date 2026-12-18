@@ -74,3 +74,63 @@ def monthly_category_growth(daily: DataFrame) -> DataFrame:
             2,
         ),
     )
+
+
+def ranked(totals: DataFrame, within: list[str], top: int) -> DataFrame:
+    """The rows of `totals` among the `top` by revenue within each `within` group, + `rank`.
+
+    `rank`, not `row_number`: rows with the same revenue share a place, and the next place
+    skips (1, 2, 2, 4), so a tie at the last place keeps every tied row (a group can have
+    more than `top` rows) instead of leaving one out by an arbitrary order. Not
+    `dense_rank` (1, 2, 2, 3): it would let more than `top` rows above the cut.
+    """
+    order = Window.partitionBy(*within).orderBy(F.desc("revenue"))
+    return totals.withColumn("rank", F.rank().over(order)).filter(F.col("rank") <= top)
+
+
+def top_products(purchases: DataFrame, top: int = 10) -> DataFrame:
+    """The `top` products of each month by revenue within their department, from the silver
+    `purchases`.
+
+    One row per `month` (its first day) x product among the top of its department
+    (`category_l1`), with its purchases, revenue and `rank` (see `ranked`: ties share a
+    place). A product's labels (`category_code`, `category_l1`, `brand`) are those of its
+    last purchase in the month: a product is ranked once, in one department, even if a label
+    changed during the month.
+    """
+    month = F.trunc("event_date", "month").alias("month")
+    last = F.max(F.struct("event_time", "event_id", "category_code", "category_l1", "brand"))
+    totals = (
+        purchases.groupBy(month, "product_id")
+        .agg(
+            F.count("*").alias("purchases"),
+            F.sum("price").alias("revenue"),
+            last.alias("_last"),
+        )
+        .select(
+            "month",
+            "product_id",
+            *[
+                F.coalesce(F.col(f"_last.{name}"), F.lit(UNKNOWN)).alias(name)
+                for name in ["category_code", "category_l1", "brand"]
+            ],
+            "purchases",
+            "revenue",
+        )
+    )
+    return ranked(totals, ["month", "category_l1"], top)
+
+
+def top_customers(purchases: DataFrame, top: int = 100) -> DataFrame:
+    """The `top` customers of each month by revenue, from the silver `purchases`.
+
+    One row per `month` (its first day) x customer (`user_hash`) among the top, with their
+    purchases, revenue, distinct products bought and `rank` (see `ranked`: ties share a
+    place). The customer is the salted hash silver keeps: who it is stays out of gold too.
+    """
+    totals = purchases.groupBy(F.trunc("event_date", "month").alias("month"), "user_hash").agg(
+        F.count("*").alias("purchases"),
+        F.sum("price").alias("revenue"),
+        F.count_distinct("product_id").alias("products"),
+    )
+    return ranked(totals, ["month"], top)

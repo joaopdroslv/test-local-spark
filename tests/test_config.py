@@ -57,6 +57,8 @@ def test_lake_uri_builds_s3a_paths(clean_env):
     assert settings.quarantine_events_uri == "s3a://quarantine/events"
     assert settings.gold_daily_sales_uri == "s3a://gold/daily_sales"
     assert settings.gold_monthly_category_growth_uri == "s3a://gold/monthly_category_growth"
+    assert settings.gold_top_products_uri == "s3a://gold/top_products"
+    assert settings.gold_top_customers_uri == "s3a://gold/top_customers"
     assert settings.lake_uri("landing", "sales", "date=2025-03-13") == (
         "s3a://landing/sales/date=2025-03-13"
     )

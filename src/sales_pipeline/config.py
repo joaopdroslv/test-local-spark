@@ -122,6 +122,16 @@ class Settings:
         one file, rebuilt whole)."""
         return self.lake_uri("gold", "monthly_category_growth")
 
+    @property
+    def gold_top_products_uri(self) -> str:
+        """The top products of each month within their department (Parquet, by `month`)."""
+        return self.lake_uri("gold", "top_products")
+
+    @property
+    def gold_top_customers_uri(self) -> str:
+        """The top customers of each month (Parquet, by `month`)."""
+        return self.lake_uri("gold", "top_customers")
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])

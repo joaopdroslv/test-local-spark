@@ -6,7 +6,12 @@ from decimal import Decimal
 import pytest
 from chispa import assert_df_equality
 
-from sales_pipeline.transforms.gold import daily_sales, monthly_category_growth
+from sales_pipeline.transforms.gold import (
+    daily_sales,
+    monthly_category_growth,
+    top_customers,
+    top_products,
+)
 
 PURCHASES_DDL = (
     "event_id string, event_time timestamp, product_id bigint, category_id bigint, "
@@ -224,3 +229,120 @@ def test_monthly_growth_from_a_month_of_free_products_is_null(make_daily):
         (date(2026, 11, 1), 10, Decimal("100.00"), Decimal("0.00"), None),  # not infinite
         (date(2026, 12, 1), 10, Decimal("0.00"), Decimal("100.00"), -100.0),
     ]
+
+
+TOP_PRODUCTS_DDL = (
+    "month date, product_id bigint, category_code string, category_l1 string, brand string, "
+    "purchases bigint, revenue decimal(20,2), rank int"
+)
+TOP_CUSTOMERS_DDL = (
+    "month date, user_hash string, purchases bigint, revenue decimal(20,2), products bigint, "
+    "rank int"
+)
+DEC = date(2026, 12, 1)
+
+
+def test_top_products_ranks_each_month_within_each_department(spark, make_purchases):
+    phone = {"product_id": 1, "price": Decimal("300.00")}
+    tv = {"product_id": 2, "category_code": "electronics.video.tv", "price": Decimal("500.00")}
+    sofa = {"product_id": 3, "category_code": "furniture.sofa", "category_l1": "furniture"}
+    purchases = make_purchases(
+        phone,
+        phone | {"event_date": date(2026, 12, 31)},  # same month: summed
+        tv,
+        sofa,
+        tv | {"event_date": date(2027, 1, 2), "event_time": datetime(2027, 1, 2)},
+    )
+
+    phone_labels = ("electronics.smartphone", "electronics", "samsung")
+    tv_labels = ("electronics.video.tv", "electronics", "samsung")
+    assert_df_equality(
+        top_products(purchases, top=2),
+        spark.createDataFrame(
+            [
+                (DEC, 1, *phone_labels, 2, Decimal("600.00"), 1),
+                (DEC, 2, *tv_labels, 1, Decimal("500.00"), 2),
+                (DEC, 3, "furniture.sofa", "furniture", "samsung", 1, Decimal("130.76"), 1),
+                (date(2027, 1, 1), 2, *tv_labels, 1, Decimal("500.00"), 1),
+            ],
+            TOP_PRODUCTS_DDL,
+        ),
+        ignore_nullable=True,
+        ignore_row_order=True,
+    )
+
+
+def test_top_products_keeps_only_the_top(make_purchases):
+    purchases = make_purchases(*[{"product_id": n, "price": Decimal(n)} for n in range(1, 6)])
+
+    rows = top_products(purchases, top=3).orderBy("rank").collect()
+
+    assert [(row.product_id, row.rank) for row in rows] == [(5, 1), (4, 2), (3, 3)]
+
+
+@pytest.mark.parametrize(
+    "prices, expected",
+    [
+        # Tied at the last place: both kept, though that makes 3 for a top 2
+        pytest.param(["9", "5", "5", "1"], [(1, 1), (2, 2), (3, 2)], id="tie at the cut"),
+        # Tied at the first place: the next one is third, out of a top 2
+        pytest.param(["9", "9", "5"], [(1, 1), (2, 1)], id="tie above the cut"),
+    ],
+)
+def test_top_products_ties_share_a_place(make_purchases, prices, expected):
+    purchases = make_purchases(
+        *[{"product_id": n, "price": Decimal(price)} for n, price in enumerate(prices, start=1)]
+    )
+
+    rows = top_products(purchases, top=2).orderBy("rank", "product_id").collect()
+
+    assert [(row.product_id, row.rank) for row in rows] == expected
+
+
+def test_top_products_labels_a_product_as_of_its_last_purchase(make_purchases):
+    # Reclassified during the month: ranked once, in the department of its last purchase
+    purchases = make_purchases(
+        {"event_time": datetime(2026, 12, 1), "category_l1": "appliances", "brand": None},
+        {"event_time": datetime(2026, 12, 20), "category_code": None, "category_l1": None},
+    )
+
+    [row] = top_products(purchases).collect()
+
+    labels = (row.category_code, row.category_l1, row.brand)
+    assert (labels, row.purchases) == (("unknown", "unknown", "samsung"), 2)
+
+
+def test_top_customers_ranks_each_month(spark, make_purchases):
+    a, b = "a1" * 32, "c3" * 32
+    purchases = make_purchases(
+        {"user_hash": a, "product_id": 1},
+        {"user_hash": a, "product_id": 1},  # the same product again: one product
+        {"user_hash": a, "product_id": 2, "price": Decimal("10.00")},
+        {"user_hash": b, "price": Decimal("400.00")},
+        {"user_hash": b, "event_date": date(2027, 1, 2)},
+    )
+
+    assert_df_equality(
+        top_customers(purchases, top=2),
+        spark.createDataFrame(
+            [
+                (DEC, b, 1, Decimal("400.00"), 1, 1),
+                (DEC, a, 3, Decimal("271.52"), 2, 2),
+                (date(2027, 1, 1), b, 1, Decimal("130.76"), 1, 1),
+            ],
+            TOP_CUSTOMERS_DDL,
+        ),
+        ignore_nullable=True,
+        ignore_row_order=True,
+    )
+
+
+def test_top_customers_keeps_only_the_top_with_ties(make_purchases):
+    prices = ["3", "2", "2", "1"]
+    purchases = make_purchases(
+        *[{"user_hash": f"{n}" * 64, "price": Decimal(price)} for n, price in enumerate(prices)]
+    )
+
+    rows = top_customers(purchases, top=2).orderBy("rank", "user_hash").collect()
+
+    assert [(row.user_hash[0], row.rank) for row in rows] == [("0", 1), ("1", 2), ("2", 2)]
