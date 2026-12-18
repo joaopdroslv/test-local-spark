@@ -107,6 +107,10 @@ uv run python -m sales_pipeline.jobs.silver.purchases [--days N] [--input URI] [
 uv run python -m sales_pipeline.jobs.gold.daily_sales [--days N] [--input URI] [--output URI]
                                                    # silver purchases -> s3a://gold/daily_sales (purchases and
                                                    # revenue per day x category x brand; by sale_date); last N days (2)
+uv run python -m sales_pipeline.jobs.gold.monthly_category_growth [--input URI] [--output URI]
+                                                   # gold daily sales -> s3a://gold/monthly_category_growth (revenue
+                                                   # per month x category, growth over the previous calendar
+                                                   # month; one file, rebuilt whole)
 uv run python -m sales_pipeline.tools.check_lake   # smoke test: Spark writes/lists/reads/deletes on the lake
 uv run python scripts/download_rees46.py [FILE ...] [--dest DIR]
                                                    # REES46 Oct-Dec 2019 (.csv.gz, ~7.6 GB) -> data/source/rees46/
@@ -124,8 +128,8 @@ uv run rees46-producer                             # replay the source into s3:/
 
 docker compose up -d                               # RustFS (S3 API :9100, console :9101) + buckets + producer
                                                    # + scheduler (bronze every 5 min, silver events hourly,
-                                                   # sessions + purchases 10 min later, gold 10 min after
-                                                   # them, ERP daily 03:00 UTC)
+                                                   # sessions + purchases 10 min later, gold daily sales at
+                                                   # :20, monthly growth at :30, ERP daily 03:00 UTC)
 docker compose up -d storage-init                  # the lake only (RustFS + buckets), no producer
 docker compose up -d --build producer              # rebuild the producer's image after changing sources/producer
 PRODUCER_SPEEDUP=60 docker compose up -d producer  # (re)create it at another speed (also: .env file)
@@ -204,6 +208,10 @@ Tooling notes:
   - A check after a plain Parquet write sees the table as written, but can't undo it: the bad rows are already there when the job fails (the next good run rewrites those days). Table formats let a job write, check, then publish (write-audit-publish, Step 7).
   - Building a `Column` (`F.col`, `F.lit`) needs a running Spark session (`AssertionError` on `SparkContext._active_spark_context` without one): a module can't hold Columns as constants, so rules are returned by a function.
   - A JSON value's text, for rules the parse would hide: `F.regexp_extract("_raw", r'"price"\s*:\s*([^,}\s]+)', 1)` gives the price token as written (`"12,50"` gives `"12`, still not a number). Over the producer's real output (3M events, all 104,339 distinct prices of the source) every price is well-formed: Python's float repr never adds decimals.
+- Verified while building gold (6.6):
+  - In ANSI mode a division by zero raises (`1.00 / 0.00`: `ArithmeticException`, `DIVIDE_BY_ZERO`); `F.try_divide` gives null (a growth over a month whose revenue was 0).
+  - `lag` over a window gives the previous **row**, not the previous month: with a month missing, the row before is older. Check it is the one wanted (`lag(month) == add_months(month, -1)`). The retired synthetic analysis didn't (on Oct-Dec 2019: 2 December rows compared with October).
+  - Overwriting a path the same query reads doesn't fail up front: `mode("overwrite")` on a Parquet path deletes the table first, then the read fails (`FAILED_READ_FILE.FILE_NOT_EXIST`) and the table is **gone** (checked on a local table). A table rebuilt whole is written to another path than its inputs (gold monthly growth reads gold daily sales).
 - Transformations are pure functions (`DataFrame -> DataFrame`) in `transforms/`, with all I/O kept in the jobs.
 - Jobs get their session from `sales_pipeline.spark.build_spark(app_name)`; never build a `SparkSession` or call `.master()` in job code. The master comes from `SALES_PIPELINE_SPARK_MASTER`, `spark-submit --master`, or Spark's `local[*]` default.
 
@@ -230,7 +238,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `jobs/silver
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/jobs/silver/test_sessions.py` tests `sales_pipeline/jobs/silver/sessions.py`, `tests/tools/profile_source/test_profile.py` tests `sales_pipeline/tools/profile_source/profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23; 6.3b: 18 of 18; 6.4a: 23 of 23; 6.4b: 10 of 10; 6.5: 8 of 8; 6.6a: 11 of 11).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23; 6.3b: 18 of 18; 6.4a: 23 of 23; 6.4b: 10 of 10; 6.5: 8 of 8; 6.6a: 11 of 11; 6.6b: 14 of 14).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -258,9 +266,9 @@ _Update this section as steps are completed._
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`tools/profile_source/`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
-Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept), the ERP's daily snapshots in bronze (6.1b, `jobs/bronze/erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`) and silver events (6.2, `jobs/silver/events.py` -> `s3a://silver/events`, Parquet by event day: usable events, deduplicated, with the ERP's product category, category levels and a salted hash instead of the `user_id`), silver sessions (6.3a, `jobs/silver/sessions.py` -> `s3a://silver/sessions`: one row per visit, each user's events of a `user_session` cut after 30 minutes without an event) and silver purchases (6.3b, `jobs/silver/purchases.py` -> `s3a://silver/purchases`: one row per purchase, with its visit and whether the product was viewed / carted before), all run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5). Only rows that pass the data contract's rules enter silver (6.4a, `quality/checks.py`; the silver events job logs how many each rule left out), and each silver job checks after writing that its key is unique in the days written, failing otherwise (6.4b). The rows that fail the rules go to a quarantine table, whole and with their reasons (6.5, `s3a://quarantine/events`, by arrival day, a bucket of its own: they carry personal data). Gold has started (6.6a, `jobs/gold/daily_sales.py` -> `s3a://gold/daily_sales`: purchases and revenue per day, category and brand, from silver purchases; nulls labelled `unknown`).
+Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/events`, Parquet by arrival day, raw lines kept), the ERP's daily snapshots in bronze (6.1b, `jobs/bronze/erp.py` -> `s3a://bronze/erp/<table>/_snapshot_date=...`) and silver events (6.2, `jobs/silver/events.py` -> `s3a://silver/events`, Parquet by event day: usable events, deduplicated, with the ERP's product category, category levels and a salted hash instead of the `user_id`), silver sessions (6.3a, `jobs/silver/sessions.py` -> `s3a://silver/sessions`: one row per visit, each user's events of a `user_session` cut after 30 minutes without an event) and silver purchases (6.3b, `jobs/silver/purchases.py` -> `s3a://silver/purchases`: one row per purchase, with its visit and whether the product was viewed / carted before), all run on a cadence by the compose service `scheduler` (6.1c, APScheduler; an early 10.5). Only rows that pass the data contract's rules enter silver (6.4a, `quality/checks.py`; the silver events job logs how many each rule left out), and each silver job checks after writing that its key is unique in the days written, failing otherwise (6.4b). The rows that fail the rules go to a quarantine table, whole and with their reasons (6.5, `s3a://quarantine/events`, by arrival day, a bucket of its own: they carry personal data). Gold has started (6.6a, `jobs/gold/daily_sales.py` -> `s3a://gold/daily_sales`: purchases and revenue per day, category and brand, from silver purchases; nulls labelled `unknown`) with each category's growth month over month (6.6b, `jobs/gold/monthly_category_growth.py`, from gold daily sales, rebuilt whole).
 
-**Next:** 6.6b, `gold.monthly_category_growth`; then 6.6c, the monthly rankings. 5.7 (injected data issues) comes back once bronze / silver exist.
+**Next:** 6.6c, the monthly rankings (`gold.top_products`, `gold.top_customers`). 5.7 (injected data issues) comes back once bronze / silver exist.
 
 **Layout:**
 ```
@@ -280,11 +288,12 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                          and credentials (secret excluded from repr); dataset paths (rees46_dir,
                          erp_db_path); lake tables (landing_events_uri, bronze_events_uri,
                          bronze_erp_uri, silver_events_uri, silver_sessions_uri,
-                         silver_purchases_uri, quarantine_events_uri, gold_daily_sales_uri);
+                         silver_purchases_uri, quarantine_events_uri, gold_daily_sales_uri,
+                         gold_monthly_category_growth_uri);
                          user_hash_salt (secret)
   logging_setup.py       configure_logging(): format + level of our Python logs
   lake.py                overwrite_partitions() (Parquet, dynamic partition overwrite, one file per
-                         partition); list_files() / delete() on any Spark-readable URI (Hadoop FileSystem)
+                         partition); overwrite() (a small table rebuilt whole, one file); list_files() / delete() on any Spark-readable URI (Hadoop FileSystem)
   sources.py             read_erp_table(): an ERP table through JDBC, read-only, BIGINT ids via customSchema, `products`
                          in 4 partitions (ERP_TABLES, ERP_BIGINT_COLUMNS, ERP_PARTITIONED_READS)
   schemas.py             explicit StructTypes: LANDING_EVENT_SCHEMA (the landing events:
@@ -312,6 +321,9 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     gold/daily_sales.py    silver purchases -> gold daily sales: sales_since (the purchase days of
                            the window; None without purchases, table or data files), daily_sales,
                            lake.overwrite_partitions by sale_date, check_unique (day, category, brand)
+    gold/monthly_category_growth.py  gold daily sales -> monthly growth: read_daily_sales (every day;
+                           None without a table or data files), monthly_category_growth,
+                           lake.overwrite (whole, one file), check_unique (month, category)
   tools/                 run by hand now and then, not scheduled; each tool's code lives with it
     check_lake.py          lake smoke test: write 1000 rows to s3a://<bucket>/_lake_check-<id>, list,
                            read back (exceptAll both ways), delete
@@ -341,7 +353,9 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            earlier in the visit: max over a window framed up to the row before)
     gold.py                gold tables from silver purchases, unsorted, nulls labelled "unknown"
                            (label): daily_sales (purchases and revenue per sale_date x category x
-                           brand: additive measures only)
+                           brand: additive measures only); monthly_category_growth (per month x
+                           category, the previous calendar month's revenue: lag over a window, kept
+                           only if it is add_months(month, -1); growth with try_divide)
   orchestration/         running the jobs on a cadence (APScheduler; the compose service `scheduler`)
     jobs.py                the job definitions: scheduled_jobs {<layer>.<table>: cron, UTC}
                            (bronze.events every 5 min, silver.events hourly, silver.sessions and
@@ -362,7 +376,8 @@ tests/                 pytest suite
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
   test_spark.py          expand_jars, s3a_options (pure Python); the session time zone is UTC
-  test_lake.py           overwrite_partitions replaces only the partitions written; list_files, delete
+  test_lake.py           overwrite_partitions replaces only the partitions written; overwrite replaces
+                         the whole table with one file; list_files, delete
   test_sources.py        read_erp_table on a tiny SQLite file: bigint ids, 4 partitions without losing
                          rows, small tables in one go, empty table, read-only connection
   test_schemas.py        LANDING_EVENT_SCHEMA == the contract's "Fields" table; the contract's example
@@ -381,7 +396,9 @@ tests/                 pytest suite
                              what counts as before (another product, an earlier visit, another
                              user / session, after it), only purchases, none without a session
     test_gold.py             daily sales: each day / category / brand summed, unknown labels (two
-                             code-less categories still apart), a free product, no purchases
+                             code-less categories still apart), a free product, no purchases;
+                             monthly growth: months summed and compared, a month without sales in
+                             between (and across a year), each category with itself, from 0 revenue
   quality/
     test_checks.py           one case per rule (each required field, each event type, raw price
                              tokens, late vs sent before it happened), a corrupt row's single
@@ -403,6 +420,7 @@ tests/                 pytest suite
     silver/test_purchases.py purchases_since: a purchase after midnight sees its visit's cart of
                              the day before, older purchases left out, older days not read, no events
     gold/test_daily_sales.py sales_since: only the window's days, no table, a table without data files
+    gold/test_monthly_category_growth.py  read_daily_sales: every day, no table, no data files
   tools/
     profile_source/test_profile.py  one case per profiling function, over raw text events
                              (`make_raw`)
@@ -493,3 +511,4 @@ Append one line per decision (date, what, why).
 - 2026-12-17: Unique keys (6.4b) checked by each silver job on the days it has just written, read back (`event_id` in events and purchases, `session_id` in sessions): a duplicate raises `DuplicateKeyError` and the job exits 1, rather than a warning, because unlike a bad input row it means the table itself is wrong (a bug); the message names the table, how many values and the first five. Checked after the write and not before it, on what is really in the table (the write's own behavior included) at the cost of a read; with plain Parquet the bad days stay written until a good run rewrites them (write-audit-publish needs a table format, Step 7). Only the days written are compared: an event re-sent into another day than its first copy is beyond this check (upserts by key, 7.3). Nulls count as a value (two null keys are a duplicate), as in groupBy.
 - 2026-12-17: Quarantine (6.5): the bronze event rows failing the checks, whole and with their `_failures`, in `s3a://quarantine/events`, partitioned by `_landing_date` (a broken row may have no event time). A bucket of its own, not `silver/`: the rows are bronze rows, with the `user_id` silver hashes and the raw line, so silver stays free of personal data and the quarantine can get its own access and retention; hashing or dropping `_raw` would take away what an investigation needs. Written by the silver events job as its second output (an exception to one job per table), since the same check splits the rows between the two tables. The job now reads every row of the window's arrival days (the quarantine rebuilds those days) and silver keeps its event days after that (`events_since`), replacing 6.4a's null tweak; silver verified identical to the previous job on the stack's data (111,907 events). Reprocessing fixed rows stays with 5.7.
 - 2026-12-18: Gold (6.6) split in three: daily sales (6.6a), monthly growth by category (6.6b), monthly rankings of products and customers (6.6c), all from silver purchases (or gold), nulls labelled `unknown` there and not in silver. `gold.daily_sales` (6.6a) is one row per day x category (`category_id`, so code-less categories stay apart, with `category_code` and `category_l1`) x brand with only additive measures (purchases, revenue): one table rolls up to category, brand or month by summing, while distinct buyers or average ticket would double count across rows and are computed from the purchases when queried. Rebuilt the last N days by `sale_date` like silver, its key checked after writing (6.4b's `check_unique`); no sort in the transform (a written table has no row order). Scheduled at :20, after silver purchases. Verified on the stack against an independent SQL over silver purchases: 2,188 rows, 0 differences both ways.
+- 2026-12-18: Gold monthly category growth (6.6b) compares each month with the previous **calendar** month, null when the category sold nothing then (or only free products), instead of the retired analysis' previous month with sales: a growth over two months reads as monthly and isn't. Built from gold daily sales (summed per month: its measures are additive) and rebuilt whole each run into one unpartitioned file (`lake.overwrite`), rather than a window of recent days: a month's growth depends on the month before, and the table is a few thousand rows a month. Not atomic with plain Parquet (readers can catch it empty mid-write; Step 7). The latest month is the month to date, documented rather than flagged. Growth as a `double` percent rounded to 2 decimals: a ratio, not money. Verified on Oct-Dec 2019's 2.8M purchases against an independent self-join: 0 differences.

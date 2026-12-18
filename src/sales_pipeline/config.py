@@ -116,6 +116,12 @@ class Settings:
         """Purchases and revenue per day, category and brand (Parquet, by `sale_date`)."""
         return self.lake_uri("gold", "daily_sales")
 
+    @property
+    def gold_monthly_category_growth_uri(self) -> str:
+        """Revenue per month and category, with the growth over the month before (Parquet,
+        one file, rebuilt whole)."""
+        return self.lake_uri("gold", "monthly_category_growth")
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])

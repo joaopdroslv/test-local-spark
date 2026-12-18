@@ -1,4 +1,4 @@
-"""Gold tables from silver purchases: their grain, measures and labels."""
+"""Gold tables from silver purchases (and from gold): their grain, measures and labels."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from chispa import assert_df_equality
 
-from sales_pipeline.transforms.gold import daily_sales
+from sales_pipeline.transforms.gold import daily_sales, monthly_category_growth
 
 PURCHASES_DDL = (
     "event_id string, event_time timestamp, product_id bigint, category_id bigint, "
@@ -120,3 +120,107 @@ def test_daily_sales_of_a_price_zero_purchase_counts_it(make_purchases):
 
 def test_daily_sales_of_no_purchases_is_empty(spark):
     assert daily_sales(spark.createDataFrame([], PURCHASES_DDL)).count() == 0
+
+
+# A gold daily sales row: 1 purchase of 100.00 in electronics.smartphone (category 10)
+DEFAULT_DAILY = {
+    "sale_date": DAY,
+    "category_id": 10,
+    "category_code": "electronics.smartphone",
+    "category_l1": "electronics",
+    "brand": "samsung",
+    "purchases": 1,
+    "revenue": Decimal("100.00"),
+}
+DAILY_SALES_COLUMNS = [field.split()[0] for field in DAILY_SALES_DDL.split(", ")]
+GROWTH_DDL = (
+    "month date, category_id bigint, category_code string, category_l1 string, "
+    "purchases bigint, revenue decimal(30,2), previous_revenue decimal(30,2), "
+    "revenue_growth_pct double"
+)
+
+
+@pytest.fixture
+def make_daily(spark):
+    """Gold daily sales from partial dicts over DEFAULT_DAILY."""
+
+    def make(*overrides):
+        rows = [
+            tuple((DEFAULT_DAILY | override)[name] for name in DAILY_SALES_COLUMNS)
+            for override in overrides
+        ]
+        return spark.createDataFrame(rows, DAILY_SALES_DDL)
+
+    return make
+
+
+def growth_of(table):
+    """(month, category_id, revenue, previous_revenue, revenue_growth_pct) by category, month."""
+    return [
+        (row.month, row.category_id, row.revenue, row.previous_revenue, row.revenue_growth_pct)
+        for row in table.orderBy("category_id", "month").collect()
+    ]
+
+
+def test_monthly_growth_sums_each_month_and_compares_with_the_one_before(spark, make_daily):
+    daily = make_daily(
+        {"sale_date": date(2026, 10, 1)},
+        {"sale_date": date(2026, 10, 31), "brand": "apple", "revenue": Decimal("100.50")},
+        {"sale_date": date(2026, 11, 15), "purchases": 3, "revenue": Decimal("301.00")},
+    )
+
+    oct_, nov = date(2026, 10, 1), date(2026, 11, 1)
+    phone = ("electronics.smartphone", "electronics")
+    assert_df_equality(
+        monthly_category_growth(daily),
+        spark.createDataFrame(
+            [
+                (oct_, 10, *phone, 2, Decimal("200.50"), None, None),
+                (nov, 10, *phone, 3, Decimal("301.00"), Decimal("200.50"), 50.12),
+            ],
+            GROWTH_DDL,
+        ),
+        ignore_nullable=True,
+        ignore_row_order=True,
+    )
+
+
+def test_monthly_growth_over_a_month_without_sales_is_null(make_daily):
+    # No sale in November: December is not compared with October (the retired version did)
+    daily = make_daily(
+        {"sale_date": date(2026, 10, 5)},
+        {"sale_date": date(2026, 12, 5), "revenue": Decimal("50.00")},
+        {"sale_date": date(2027, 1, 5), "revenue": Decimal("75.00")},  # across the year
+    )
+
+    assert growth_of(monthly_category_growth(daily)) == [
+        (date(2026, 10, 1), 10, Decimal("100.00"), None, None),
+        (date(2026, 12, 1), 10, Decimal("50.00"), None, None),
+        (date(2027, 1, 1), 10, Decimal("75.00"), Decimal("50.00"), 50.0),
+    ]
+
+
+def test_monthly_growth_compares_each_category_with_itself(make_daily):
+    daily = make_daily(
+        {"sale_date": date(2026, 10, 5)},
+        {"sale_date": date(2026, 11, 5), "category_id": 11, "category_code": "computers.notebook"},
+        # A code-less category, under the same label as another: apart all the same
+        {"sale_date": date(2026, 10, 5), "category_id": 20, "category_code": "unknown"},
+        {"sale_date": date(2026, 11, 5), "category_id": 21, "category_code": "unknown"},
+    )
+
+    assert [row[3] for row in growth_of(monthly_category_growth(daily))] == [None] * 4
+
+
+def test_monthly_growth_from_a_month_of_free_products_is_null(make_daily):
+    daily = make_daily(
+        {"sale_date": date(2026, 10, 5), "revenue": Decimal("0.00")},
+        {"sale_date": date(2026, 11, 5)},
+        {"sale_date": date(2026, 12, 5), "revenue": Decimal("0.00")},
+    )
+
+    assert growth_of(monthly_category_growth(daily)) == [
+        (date(2026, 10, 1), 10, Decimal("0.00"), None, None),
+        (date(2026, 11, 1), 10, Decimal("100.00"), Decimal("0.00"), None),  # not infinite
+        (date(2026, 12, 1), 10, Decimal("0.00"), Decimal("100.00"), -100.0),
+    ]

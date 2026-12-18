@@ -47,3 +47,15 @@ def overwrite_partitions(df: DataFrame, uri: str, column: str) -> None:
         .partitionBy(column)
         .parquet(uri)
     )
+
+
+def overwrite(df: DataFrame, uri: str) -> None:
+    """Write `df` as Parquet in one file, replacing the whole table at `uri`.
+
+    For small tables rebuilt whole on each run. Not atomic with plain Parquet: the old files
+    are deleted before the new one is committed, so a reader in between sees an empty or
+    missing table (table formats swap versions in one step, Step 7). `uri` must never be a
+    table `df` reads: Spark doesn't refuse, it deletes the table, then fails reading the
+    files it just deleted, and the table is lost.
+    """
+    df.coalesce(1).write.mode("overwrite").parquet(uri)

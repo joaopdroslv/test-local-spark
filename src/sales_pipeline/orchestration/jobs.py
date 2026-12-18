@@ -24,6 +24,8 @@ scheduled_jobs = {
     "silver.purchases": "10 * * * *",
     # Gold reads silver purchases: 10 minutes after them
     "gold.daily_sales": "20 * * * *",
+    # Reads gold daily sales: 10 minutes after it
+    "gold.monthly_category_growth": "30 * * * *",
 }
 
 # The rules every job runs under (APScheduler's job options)

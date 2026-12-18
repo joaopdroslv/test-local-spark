@@ -35,3 +35,18 @@ def test_list_files_and_delete(spark, tmp_path):
     assert any(f.endswith(".parquet") for f in files)
     assert lake.delete(spark, target)
     assert not (tmp_path / "table").exists()
+
+
+def test_overwrite_replaces_the_whole_table_with_one_file(spark, tmp_path):
+    target = str(tmp_path / "table")
+    lake.overwrite(spark.createDataFrame([("a", date(2026, 12, 1))], DDL), target)
+
+    next_run = [("b", date(2026, 12, 10)), ("c", date(2026, 12, 11))]
+    lake.overwrite(spark.createDataFrame(next_run, DDL).repartition(2), target)
+
+    assert_df_equality(
+        spark.read.parquet(target).orderBy("event_id"),
+        spark.createDataFrame(next_run, DDL),
+        ignore_nullable=True,
+    )
+    assert len(list((tmp_path / "table").glob("*.parquet"))) == 1
