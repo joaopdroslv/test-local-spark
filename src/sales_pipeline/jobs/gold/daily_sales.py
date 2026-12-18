@@ -15,14 +15,14 @@ silver.purchases job: it reads what that job wrote.
 import argparse
 import logging
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 
-from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
+from sales_pipeline.jobs import window
 from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.quality.checks import check_unique
 from sales_pipeline.spark import build_spark
@@ -56,13 +56,21 @@ def sales_since(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     one the purchases job wrote before the first purchase, without data files, whose schema
     plain Parquet can't tell (UNABLE_TO_INFER_SCHEMA).
     """
-    try:
-        purchases = spark.read.parquet(source)
-    except AnalysisException as error:
-        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
-            raise
+    purchases = lake.read_table(spark, source)
+    if purchases is None:
         return None
     return daily_sales(purchases.filter(F.col("event_date") >= F.lit(first_day)))
+
+
+def log_summary(written: DataFrame) -> None:
+    """One line per day written: rows, purchases, revenue."""
+    summary = written.groupBy("sale_date").agg(
+        F.count("*").alias("rows"),
+        F.sum("purchases").alias("purchases"),
+        F.sum("revenue").alias("revenue"),
+    )
+    for row in summary.orderBy("sale_date").collect():  # one row per day
+        logger.info("%s: %s rows (category x brand), %s purchases, %s in revenue", *row)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -71,10 +79,9 @@ def main(argv: list[str] | None = None) -> None:
     settings = load_settings()
     source = args.input or settings.silver_purchases_uri
     target = args.output or settings.gold_daily_sales_uri
-    first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
+    first_day = window.first_day(args.days)
 
-    spark = build_spark("gold-daily-sales", settings)
-    try:
+    with build_spark("gold-daily-sales", settings) as spark:
         start = time.time()
         sales = sales_since(spark, source, first_day)
         if sales is None:
@@ -84,31 +91,10 @@ def main(argv: list[str] | None = None) -> None:
         lake.overwrite_partitions(sales, target, "sale_date")
         logger.info("Wrote %s, sales since %s (%.1fs)", target, first_day, time.time() - start)
 
-        # What the run wrote, read back (with the schema: a run before the window's first
-        # purchase leaves a table without data files)
-        written = (
-            spark.read.schema(sales.schema)
-            .parquet(target)
-            .filter(F.col("sale_date") >= F.lit(first_day))
-        )
-        summary = written.groupBy("sale_date").agg(
-            F.count("*").alias("rows"),
-            F.sum("purchases").alias("purchases"),
-            F.sum("revenue").alias("revenue"),
-        )
-        for row in summary.orderBy("sale_date").collect():  # one row per day
-            logger.info(
-                "%s: %s rows (category x brand), %s purchases, %s in revenue",
-                row["sale_date"],
-                row["rows"],
-                row["purchases"],
-                row["revenue"],
-            )
+        written = lake.read_back(spark, target, sales.schema, "sale_date", first_day)
+        log_summary(written)
         # One row per day, category and brand: else the table is wrong, and the job fails
         check_unique(written, KEY, target)
-        logger.info("Checked: one row per day, category and brand in the days written")
-    finally:
-        spark.stop()
 
 
 if __name__ == "__main__":

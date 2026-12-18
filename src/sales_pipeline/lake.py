@@ -1,5 +1,5 @@
-"""Lake I/O helpers: partitioned writes, and file operations (list, delete) through Hadoop's
-FileSystem API.
+"""Lake I/O helpers: reading a table that may not exist yet, reading back what a job wrote,
+partitioned writes, and file operations (list, delete) through Hadoop's FileSystem API.
 
 Spark reads and writes DataFrames, but it has no public Python API to list or delete
 files. Hadoop's FileSystem does, and it is the same layer Spark uses for s3a:// (and for
@@ -7,7 +7,49 @@ local paths), so these helpers work on any URI Spark can read. They reach the JV
 py4j (`spark._jvm`), the bridge PySpark itself is built on.
 """
 
+from datetime import date
+
+from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import StructType
+
+# What reading a Parquet table with nothing in it yet raises: no table at all, or one written
+# without rows (only `_SUCCESS`: plain Parquet keeps its schema in the data files)
+_NOTHING_YET = ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA")
+
+
+def read_table(spark: SparkSession, uri: str) -> DataFrame | None:
+    """The Parquet table at `uri`, or None when there is nothing in it yet (no table, or one
+    without data files). Other errors are raised.
+
+    Spark checks the path when the DataFrame is created, not lazily: the None is known here.
+    """
+    try:
+        return spark.read.parquet(uri)
+    except AnalysisException as error:
+        if error.getCondition() not in _NOTHING_YET:
+            raise
+        return None
+
+
+def read_back(
+    spark: SparkSession,
+    uri: str,
+    schema: StructType,
+    column: str | None = None,
+    first: date | None = None,
+) -> DataFrame:
+    """What a job has just written to `uri`, read back with the `schema` it wrote; with
+    `column`, only the partitions from `first` on (the ones a run rebuilds; the others are
+    never opened).
+
+    The schema is given because a write of no rows leaves no data files to read it from.
+    """
+    table = spark.read.schema(schema).parquet(uri)
+    if column is None:
+        return table
+    return table.filter(F.col(column) >= F.lit(first))
 
 
 def _filesystem(spark: SparkSession, uri: str):

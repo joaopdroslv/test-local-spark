@@ -30,10 +30,14 @@ those days. Only those days: an event in a day written by another run is not com
 re-sent event that changed day; upserts by key are TODO 7.3).
 """
 
+import logging
+
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 
 from sales_pipeline.schemas import LANDING_EVENT_SCHEMA
+
+logger = logging.getLogger(__name__)
 
 EVENT_TYPES = ["view", "cart", "remove_from_cart", "purchase"]
 REQUIRED_FIELDS = [field.name for field in LANDING_EVENT_SCHEMA.fields if not field.nullable]
@@ -101,9 +105,10 @@ def duplicate_keys(table: DataFrame, key: list[str]) -> DataFrame:
 
 
 def check_unique(table: DataFrame, key: list[str], name: str) -> None:
-    """Raise DuplicateKeyError if a value of `key` is in more than one row of `table`.
+    """Raise DuplicateKeyError if a value of `key` is in more than one row of `table`; log
+    the check otherwise.
 
-    `name` says which table, in the message; the message shows the first duplicates.
+    `name` says which table, in the messages; the error shows the first duplicates.
     """
     duplicates = duplicate_keys(table, key)
     first = duplicates.limit(5).collect()  # a few rows
@@ -112,3 +117,4 @@ def check_unique(table: DataFrame, key: list[str], name: str) -> None:
         raise DuplicateKeyError(
             f"{name}: {duplicates.count()} values of {key} in more than one row, e.g. {examples}"
         )
+    logger.info("Checked %s: one row per %s", name, ", ".join(key))

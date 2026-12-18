@@ -30,14 +30,14 @@ the window stays only in bronze (late data, TODO 8.4).
 import argparse
 import logging
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
-from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
+from sales_pipeline.jobs import window
 from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.quality.checks import check_unique, failure_counts, to_quarantine
 from sales_pipeline.spark import build_spark
@@ -45,6 +45,8 @@ from sales_pipeline.transforms.silver import enrich_events, to_silver_events
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
 logger = logging.getLogger("sales_pipeline.jobs.silver.events")
+
+KEY = ["event_id"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -66,18 +68,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame | None:
     """The bronze rows that arrived on `first_day` or later; None if bronze is empty (no
-    table, or one without data files, whose schema plain Parquet can't tell).
+    table, or one without data files).
 
     A filter on `_landing_date`, bronze's partition: older arrival days are never opened.
     All the rows of the days read, whatever their event time: the quarantine rebuilds those
     arrival days, so it must see each of their rows (silver then keeps its own days:
     `events_since`).
     """
-    try:
-        bronze = spark.read.parquet(source)
-    except AnalysisException as error:
-        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
-            raise
+    bronze = lake.read_table(spark, source)
+    if bronze is None:
         return None
     return bronze.filter(F.col("_landing_date") >= F.lit(first_day))
 
@@ -100,18 +99,27 @@ def read_latest_snapshot(spark: SparkSession, source: str) -> DataFrame:
     Master data changes slowly: today's categories apply to every event day rebuilt. Fails
     when there is no snapshot yet (the bronze.erp job hasn't run): silver needs the master data.
     """
-    try:
-        snapshots = spark.read.parquet(source)
-    except AnalysisException as error:
-        if error.getCondition() != "PATH_NOT_FOUND":
-            raise
-        raise FileNotFoundError(
-            f"No ERP snapshot in {source}: run the bronze.erp job first"
-        ) from None
+    snapshots = lake.read_table(spark, source)
+    if snapshots is None:
+        raise FileNotFoundError(f"No ERP snapshot in {source}: run the bronze.erp job first")
     latest = snapshots.agg(F.max("_snapshot_date")).first()[0]
     logger.info("Master data: %s, snapshot of %s", source, latest)
     # A filter on the partition column: only that day's folder is read
     return snapshots.filter(F.col("_snapshot_date") == F.lit(latest))
+
+
+def log_summary(written: DataFrame, events: DataFrame) -> None:
+    """One line per event day written: its events, next to the bronze rows they came from."""
+    in_bronze = dict(
+        events.groupBy(F.to_date("event_time").alias("day")).count().collect()
+    )  # one row per day
+    for row in written.groupBy("event_date").count().orderBy("event_date").collect():
+        logger.info(
+            "%s: %s events from %s bronze rows (duplicates and failed rows left out)",
+            row["event_date"],
+            row["count"],
+            in_bronze.get(row["event_date"], 0),
+        )
 
 
 def log_failures(quarantined: DataFrame) -> None:
@@ -130,10 +138,9 @@ def main(argv: list[str] | None = None) -> None:
     source = args.input or settings.bronze_events_uri
     target = args.output or settings.silver_events_uri
     quarantine_target = args.quarantine or settings.quarantine_events_uri
-    first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
+    first_day = window.first_day(args.days)
 
-    spark = build_spark("silver-events", settings)
-    try:
+    with build_spark("silver-events", settings) as spark:
         start = time.time()
         arrivals = read_bronze(spark, source, first_day)
         if arrivals is None:
@@ -153,36 +160,13 @@ def main(argv: list[str] | None = None) -> None:
         lake.overwrite_partitions(quarantine, quarantine_target, "_landing_date")
         logger.info("Wrote %s, arrival days since %s", quarantine_target, first_day)
 
-        # What the run wrote, read back, next to the bronze rows it came from (both Parquet).
-        # With the schema given: a first run without events leaves a table without data files
-        written = (
-            spark.read.schema(silver.schema)
-            .parquet(target)
-            .filter(F.col("event_date") >= F.lit(first_day))
+        written = lake.read_back(spark, target, silver.schema, "event_date", first_day)
+        log_summary(written, events)
+        log_failures(
+            lake.read_back(spark, quarantine_target, quarantine.schema, "_landing_date", first_day)
         )
-        in_bronze = dict(
-            events.groupBy(F.to_date("event_time").alias("day")).count().collect()
-        )  # one row per day
-        for row in written.groupBy("event_date").count().orderBy("event_date").collect():
-            logger.info(
-                "%s: %s events from %s bronze rows (duplicates and failed rows left out)",
-                row["event_date"],
-                row["count"],
-                in_bronze.get(row["event_date"], 0),
-            )
-        # The quarantine's days written, read back. With the schema given: a first run
-        # without failed rows leaves a table without data files (no schema to read in them)
-        quarantined = (
-            spark.read.schema(quarantine.schema)
-            .parquet(quarantine_target)
-            .filter(F.col("_landing_date") >= F.lit(first_day))
-        )
-        log_failures(quarantined)
         # The key, unique in what was written: else the table is wrong, and the job fails
-        check_unique(written, ["event_id"], target)
-        logger.info("Checked: event_id unique in the days written")
-    finally:
-        spark.stop()
+        check_unique(written, KEY, target)
 
 
 if __name__ == "__main__":

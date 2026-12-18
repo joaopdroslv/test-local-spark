@@ -1,6 +1,7 @@
 """The data contract's rules on bronze event rows (which rules a row breaks, the counts), and
 the unique keys of a table."""
 
+import logging
 from datetime import datetime
 from decimal import Decimal
 
@@ -269,6 +270,15 @@ def test_check_unique_passes_on_unique_keys(spark):
     table = spark.createDataFrame([("a", "u1", 1), ("b", "u1", 2)], TABLE_DDL)
 
     check_unique(table, ["session_id"], "s3a://silver/sessions")  # no exception
+
+
+def test_check_unique_logs_the_check(spark, caplog):
+    table = spark.createDataFrame([("a", "u1", 1)], TABLE_DDL)
+
+    with caplog.at_level(logging.INFO, logger="sales_pipeline.quality.checks"):
+        check_unique(table, ["session_id", "user_hash"], "s3a://silver/sessions")
+
+    assert caplog.messages == ["Checked s3a://silver/sessions: one row per session_id, user_hash"]
 
 
 def test_check_unique_on_an_empty_table_passes(spark):

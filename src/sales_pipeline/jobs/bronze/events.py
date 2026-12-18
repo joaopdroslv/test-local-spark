@@ -17,7 +17,7 @@ bronze is where the history stays.
 import argparse
 import logging
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 
 from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
@@ -25,6 +25,7 @@ from pyspark.sql import functions as F
 
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
+from sales_pipeline.jobs import window
 from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.bronze import to_bronze
@@ -52,7 +53,8 @@ def read_landing(spark: SparkSession, source: str, first_day: date) -> DataFrame
 
     As text: one row per line, whatever it holds. The `date=` / `hour=` folders become
     `date` / `hour` columns, and the filter on `date` is applied to the folder names
-    (partition pruning): older days are never opened.
+    (partition pruning): older days are never opened. Not `lake.read_table`: text has no
+    schema to infer, so only a missing path means nothing yet.
     """
     try:
         lines = spark.read.text(source)
@@ -65,6 +67,17 @@ def read_landing(spark: SparkSession, source: str, first_day: date) -> DataFrame
     )
 
 
+def log_summary(written: DataFrame) -> None:
+    """One line per arrival day written: rows, corrupt ones, landing files."""
+    summary = written.groupBy("_landing_date").agg(
+        F.count("*").alias("rows"),
+        F.count_if("_is_corrupt").alias("corrupt"),
+        F.countDistinct("_source_file").alias("files"),
+    )
+    for row in summary.orderBy("_landing_date").collect():  # one row per day
+        logger.info("%s: %s rows (%s corrupt) from %s files", *row)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     configure_logging()
@@ -72,10 +85,9 @@ def main(argv: list[str] | None = None) -> None:
     source = args.input or settings.landing_events_uri
     target = args.output or settings.bronze_events_uri
     # Arrival days are UTC (the producer names the folders after sent_at in UTC)
-    first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
+    first_day = window.first_day(args.days)
 
-    spark = build_spark("bronze-events", settings)
-    try:
+    with build_spark("bronze-events", settings) as spark:
         start = time.time()
         lines = read_landing(spark, source, first_day)
         if lines is None:
@@ -87,34 +99,8 @@ def main(argv: list[str] | None = None) -> None:
         logger.info(
             "Wrote %s, arrival days since %s (%.1fs)", target, first_day, time.time() - start
         )
-
-        # What the run wrote, read back from bronze (cheap: Parquet, not gzipped JSON). With
-        # the schema given: a first run with no lines in its window leaves a table without data
-        # files, and plain Parquet keeps its schema in them only
-        written = (
-            spark.read.schema(bronze.schema)
-            .parquet(target)
-            .filter(F.col("_landing_date") >= F.lit(first_day))
-        )
-        for row in (
-            written.groupBy("_landing_date")
-            .agg(
-                F.count("*").alias("rows"),
-                F.count_if("_is_corrupt").alias("corrupt"),
-                F.countDistinct("_source_file").alias("files"),
-            )
-            .orderBy("_landing_date")
-            .collect()  # one row per day
-        ):
-            logger.info(
-                "%s: %s rows (%s corrupt) from %s files",
-                row["_landing_date"],
-                row["rows"],
-                row["corrupt"],
-                row["files"],
-            )
-    finally:
-        spark.stop()
+        # Read back from bronze: cheap (Parquet, not gzipped JSON)
+        log_summary(lake.read_back(spark, target, bronze.schema, "_landing_date", first_day))
 
 
 if __name__ == "__main__":

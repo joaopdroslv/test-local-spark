@@ -16,14 +16,14 @@ October). Run it after the silver.events job: it reads what that job wrote.
 import argparse
 import logging
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 
-from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
+from sales_pipeline.jobs import window
 from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.quality.checks import check_unique
 from sales_pipeline.spark import build_spark
@@ -31,6 +31,8 @@ from sales_pipeline.transforms.purchases import to_purchases
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
 logger = logging.getLogger("sales_pipeline.jobs.silver.purchases")
+
+KEY = ["event_id"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -54,14 +56,22 @@ def purchases_since(spark: SparkSession, source: str, first_day: date) -> DataFr
     Reads the events from the day before `first_day` on (a filter on the partition column:
     older days are never opened), so a purchase sees the start of a visit begun that day.
     """
-    try:
-        events = spark.read.parquet(source)
-    except AnalysisException as error:
-        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
-            raise
+    events = lake.read_table(spark, source)
+    if events is None:
         return None
     recent = events.filter(F.col("event_date") >= F.lit(first_day - timedelta(days=1)))
     return to_purchases(recent).filter(F.col("event_date") >= F.lit(first_day))
+
+
+def log_summary(written: DataFrame) -> None:
+    """One line per day written: purchases, revenue, and how many were carted first."""
+    summary = written.groupBy("event_date").agg(
+        F.count("*").alias("purchases"),
+        F.sum("price").alias("revenue"),
+        F.count_if("carted_before").alias("carted_before"),
+    )
+    for row in summary.orderBy("event_date").collect():  # one row per day
+        logger.info("%s: %s purchases, %s in revenue, %s carted before", *row)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -70,10 +80,9 @@ def main(argv: list[str] | None = None) -> None:
     settings = load_settings()
     source = args.input or settings.silver_events_uri
     target = args.output or settings.silver_purchases_uri
-    first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
+    first_day = window.first_day(args.days)
 
-    spark = build_spark("silver-purchases", settings)
-    try:
+    with build_spark("silver-purchases", settings) as spark:
         start = time.time()
         purchases = purchases_since(spark, source, first_day)
         if purchases is None:
@@ -83,31 +92,10 @@ def main(argv: list[str] | None = None) -> None:
         lake.overwrite_partitions(purchases, target, "event_date")
         logger.info("Wrote %s, purchases since %s (%.1fs)", target, first_day, time.time() - start)
 
-        # What the run wrote, read back. With the schema given: a run with no purchases yet
-        # leaves a table without data files, and plain Parquet keeps its schema in them only
-        written = (
-            spark.read.schema(purchases.schema)
-            .parquet(target)
-            .filter(F.col("event_date") >= F.lit(first_day))
-        )
-        summary = written.groupBy("event_date").agg(
-            F.count("*").alias("purchases"),
-            F.sum("price").alias("revenue"),
-            F.count_if("carted_before").alias("carted_before"),
-        )
-        for row in summary.orderBy("event_date").collect():  # one row per day
-            logger.info(
-                "%s: %s purchases, %s in revenue, %s carted before",
-                row["event_date"],
-                row["purchases"],
-                row["revenue"],
-                row["carted_before"],
-            )
+        written = lake.read_back(spark, target, purchases.schema, "event_date", first_day)
+        log_summary(written)
         # The key, unique in what was written: else the table is wrong, and the job fails
-        check_unique(written, ["event_id"], target)
-        logger.info("Checked: event_id unique in the days written")
-    finally:
-        spark.stop()
+        check_unique(written, KEY, target)
 
 
 if __name__ == "__main__":

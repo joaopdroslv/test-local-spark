@@ -17,14 +17,14 @@ October), so one day is enough. Run it after the silver.events job: it reads wha
 import argparse
 import logging
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 
-from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
+from sales_pipeline.jobs import window
 from sales_pipeline.logging_setup import configure_logging
 from sales_pipeline.quality.checks import check_unique
 from sales_pipeline.spark import build_spark
@@ -32,6 +32,8 @@ from sales_pipeline.transforms.sessions import to_sessions
 
 # Explicit name: a job runs as "__main__" (see CLAUDE.md, logging conventions)
 logger = logging.getLogger("sales_pipeline.jobs.silver.sessions")
+
+KEY = ["session_id"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -55,14 +57,20 @@ def sessions_since(spark: SparkSession, source: str, first_day: date) -> DataFra
     Reads the events from the day before `first_day` on (a filter on the partition column:
     older days are never opened), so the visits started then are whole and can be told apart.
     """
-    try:
-        events = spark.read.parquet(source)
-    except AnalysisException as error:
-        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
-            raise
+    events = lake.read_table(spark, source)
+    if events is None:
         return None
     recent = events.filter(F.col("event_date") >= F.lit(first_day - timedelta(days=1)))
     return to_sessions(recent).filter(F.col("session_date") >= F.lit(first_day))
+
+
+def log_summary(written: DataFrame) -> None:
+    """One line per day written: visits, and how many ended in a purchase."""
+    summary = written.groupBy("session_date").agg(
+        F.count("*").alias("visits"), F.count_if("converted").alias("converted")
+    )
+    for row in summary.orderBy("session_date").collect():  # one row per day
+        logger.info("%s: %s visits, %s with a purchase", *row)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -71,10 +79,9 @@ def main(argv: list[str] | None = None) -> None:
     settings = load_settings()
     source = args.input or settings.silver_events_uri
     target = args.output or settings.silver_sessions_uri
-    first_day = datetime.now(UTC).date() - timedelta(days=args.days - 1)
+    first_day = window.first_day(args.days)
 
-    spark = build_spark("silver-sessions", settings)
-    try:
+    with build_spark("silver-sessions", settings) as spark:
         start = time.time()
         sessions = sessions_since(spark, source, first_day)
         if sessions is None:
@@ -84,28 +91,10 @@ def main(argv: list[str] | None = None) -> None:
         lake.overwrite_partitions(sessions, target, "session_date")
         logger.info("Wrote %s, visits since %s (%.1fs)", target, first_day, time.time() - start)
 
-        # What the run wrote, read back. With the schema given: a first run without visits
-        # leaves a table without data files
-        written = (
-            spark.read.schema(sessions.schema)
-            .parquet(target)
-            .filter(F.col("session_date") >= F.lit(first_day))
-        )
-        summary = written.groupBy("session_date").agg(
-            F.count("*").alias("visits"), F.count_if("converted").alias("converted")
-        )
-        for row in summary.orderBy("session_date").collect():  # one row per day
-            logger.info(
-                "%s: %s visits, %s with a purchase",
-                row["session_date"],
-                row["visits"],
-                row["converted"],
-            )
+        written = lake.read_back(spark, target, sessions.schema, "session_date", first_day)
+        log_summary(written)
         # The key, unique in what was written: else the table is wrong, and the job fails
-        check_unique(written, ["session_id"], target)
-        logger.info("Checked: session_id unique in the days written")
-    finally:
-        spark.stop()
+        check_unique(written, KEY, target)
 
 
 if __name__ == "__main__":

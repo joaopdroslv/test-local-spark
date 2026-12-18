@@ -17,7 +17,6 @@ import argparse
 import logging
 import time
 
-from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -47,12 +46,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def read_daily_sales(spark: SparkSession, source: str) -> DataFrame | None:
     """Every day of the gold daily sales in `source`; None if there are no sales yet (no
     table, or one without data files, whose schema plain Parquet can't tell)."""
-    try:
-        return spark.read.parquet(source)
-    except AnalysisException as error:
-        if error.getCondition() not in ("PATH_NOT_FOUND", "UNABLE_TO_INFER_SCHEMA"):
-            raise
-        return None
+    return lake.read_table(spark, source)
+
+
+def log_summary(written: DataFrame) -> None:
+    """One line per month: categories, revenue, and how many have a growth."""
+    summary = written.groupBy("month").agg(
+        F.count("*").alias("categories"),
+        F.sum("revenue").alias("revenue"),
+        F.count("revenue_growth_pct").alias("with_growth"),
+    )
+    for row in summary.orderBy("month").collect():  # one row per month
+        logger.info(
+            "%s: %s categories, %s in revenue, %s with a growth over the month before", *row
+        )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -62,8 +69,7 @@ def main(argv: list[str] | None = None) -> None:
     source = args.input or settings.gold_daily_sales_uri
     target = args.output or settings.gold_monthly_category_growth_uri
 
-    spark = build_spark("gold-monthly-category-growth", settings)
-    try:
+    with build_spark("gold-monthly-category-growth", settings) as spark:
         start = time.time()
         daily = read_daily_sales(spark, source)
         if daily is None:
@@ -73,27 +79,10 @@ def main(argv: list[str] | None = None) -> None:
         lake.overwrite(growth, target)
         logger.info("Wrote %s (%.1fs)", target, time.time() - start)
 
-        # What the run wrote, read back (with the schema: no sales gives a table without
-        # data files)
-        written = spark.read.schema(growth.schema).parquet(target)
-        summary = written.groupBy("month").agg(
-            F.count("*").alias("categories"),
-            F.sum("revenue").alias("revenue"),
-            F.count("revenue_growth_pct").alias("with_growth"),
-        )
-        for row in summary.orderBy("month").collect():  # one row per month
-            logger.info(
-                "%s: %s categories, %s in revenue, %s with a growth over the month before",
-                row["month"],
-                row["categories"],
-                row["revenue"],
-                row["with_growth"],
-            )
+        written = lake.read_back(spark, target, growth.schema)
+        log_summary(written)
         # One row per month and category: else the table is wrong, and the job fails
         check_unique(written, KEY, target)
-        logger.info("Checked: one row per month and category")
-    finally:
-        spark.stop()
 
 
 if __name__ == "__main__":
