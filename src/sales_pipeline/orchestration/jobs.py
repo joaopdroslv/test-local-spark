@@ -22,6 +22,8 @@ scheduled_jobs = {
     # gap stands in for the dependency); one after the other, one job at a time
     "silver.sessions": "10 * * * *",
     "silver.purchases": "10 * * * *",
+    # Gold reads silver purchases: 10 minutes after them
+    "gold.daily_sales": "20 * * * *",
 }
 
 # The rules every job runs under (APScheduler's job options)

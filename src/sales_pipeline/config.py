@@ -111,6 +111,11 @@ class Settings:
         (Parquet, by `_landing_date`). A bucket of its own: the rows carry personal data."""
         return self.lake_uri("quarantine", "events")
 
+    @property
+    def gold_daily_sales_uri(self) -> str:
+        """Purchases and revenue per day, category and brand (Parquet, by `sale_date`)."""
+        return self.lake_uri("gold", "daily_sales")
+
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
         return "/".join([f"s3a://{bucket}", *parts])
