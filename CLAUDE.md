@@ -219,6 +219,11 @@ Tooling notes:
   - Top N per group: `rank()` over a window by group ordered by the measure, then `rank <= N`. `row_number` cuts ties by an arbitrary order (always N rows); `rank` keeps every row tied at the cut (on the stack: 11 rows in a top 10, three products tied 9th); `dense_rank` lets ties above the cut push extra places in.
   - A row's values as of its latest event, in a `groupBy`: `F.max(F.struct("event_time", "event_id", ...))` (structs compare field by field), then `_last.<field>`; checked against a `row_number` over each group (0 differences on Oct-Dec 2019).
   - Overwriting a path the same query reads doesn't fail up front: `mode("overwrite")` on a Parquet path deletes the table first, then the read fails (`FAILED_READ_FILE.FILE_NOT_EXIST`) and the table is **gone** (checked on a local table). A table rebuilt whole is written to another path than its inputs (gold monthly growth reads gold daily sales).
+- Verified while reconciling row counts (6.9):
+  - `df.observe(Observation(name), *aggregates)` counts the rows passing that point of the plan **while the query runs** (a write included: partitioned, dynamic overwrite, a `repartition` after it), with no second read; `observation.get` waits for the query, then gives a dict (`{"rows": 1000}`). Before the query has run, `get` blocks: read it only after the action. An empty input gives 0s. Several aggregates in one observation (`count("*")`, `count_if(condition)`), several observations in one query, and a name reused by later queries of the session all work.
+  - It counts the rows that really passed: an action that stops early (`limit(5).collect()`) gives 5 of 1000. And an observed DataFrame counts for **one** query: used in a second action, `get` keeps the first action's numbers (a full write after a `limit(5)` still says 5); used on two branches of one query (a union of two filters of it), its rows were counted once (1000, not 2000). Observe a DataFrame that feeds exactly one write, and keep an unobserved one for anything else (the silver events job observes `events` for the write and passes the plain one to `log_summary`).
+  - **Adaptive execution loses the counts of an empty result** (found on the stack: the silver events job failed on its first runs). When a shuffle stage's output is empty, AQE's rule `AQEPropagateEmptyRelation` replaces the rest of the plan by an empty relation, the observation node with it, and `get` fails inside PySpark (`PythonSQLUtils.toPyRow`: `java.lang.AssertionError: assertion failed`). It took an observed DataFrame, a filter leaving no rows, then a `repartition` (as `lake.overwrite_partitions` does): 1000 rows observed, 0 written. Without AQE, without the shuffle, or with that rule excluded, `get` gave 1000. An empty write is common here (the quarantine, usually; landing without lines in the window), so `build_spark` excludes the rule (`spark.sql.adaptive.optimizer.excludedRules`); queries that turn out empty still run, over no rows, with the same result.
+  - Why not `count()` after the write: it is another pass over the input (for bronze, every gzipped landing file again), and an input that changes meanwhile gives another number (landing gets a batch every few seconds), so a correct run would fail to reconcile. The writes' outputs are counted by reading them back (Parquet: cheap): that is what is stored.
 - Transformations are pure functions (`DataFrame -> DataFrame`) in `transforms/`, with all I/O kept in the jobs.
 - Jobs get their session from `sales_pipeline.spark.build_spark(app_name)`; never build a `SparkSession` or call `.master()` in job code. The master comes from `SALES_PIPELINE_SPARK_MASTER`, `spark-submit --master`, or Spark's `local[*]` default.
 
@@ -246,7 +251,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `jobs/silver
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
 - A job's I/O worth testing (which files it reads, how it writes) goes in small functions of the job module, tested on local folders under `tmp_path` (`tests/jobs/`); `main()` itself isn't called from tests (it stops the shared session).
 - Tests mirror the package layout: `tests/jobs/silver/test_sessions.py` tests `sales_pipeline/jobs/silver/sessions.py`, `tests/tools/profile_source/test_profile.py` tests `sales_pipeline/tools/profile_source/profile.py`. Each source package keeps its tests next to it (`sources/<member>/tests/`, the ERP's with its own `spark` fixture); `pytest` at the root runs them all (`testpaths`).
-- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23; 6.3b: 18 of 18; 6.4a: 23 of 23; 6.4b: 10 of 10; 6.5: 8 of 8; 6.6a: 11 of 11; 6.6b: 14 of 14; 6.6c: 16 of 16; 6.6d: 3 of 3, the read-backs in `main()` checked by running the jobs on new tables instead, since tests don't call `main()`; 6.6e: 10 of 10).
+- Check that new tests can fail: plant a bug in a throwaway copy (e.g. drop a filter, flip a sort) and confirm a test catches it (done in 3.2: 8 of 8 planted bugs caught; 4.2: 10 of 10; 4.3: 7 of 7; 4.4: 11 of 11; 5.5: 18 of 18; 6.1: 11 of 11, plus one equivalent mutant; 6.1b: 10 of 10; 6.1c: 9 of 9; 6.2a: 20 of 21, plus one equivalent mutant; 6.2b: 18 of 18; 6.3a: 23 of 23; 6.3b: 18 of 18; 6.4a: 23 of 23; 6.4b: 10 of 10; 6.5: 8 of 8; 6.6a: 11 of 11; 6.6b: 14 of 14; 6.6c: 16 of 16; 6.6d: 3 of 3, the read-backs in `main()` checked by running the jobs on new tables instead, since tests don't call `main()`; 6.6e: 10 of 10; 6.9: 17 of 17, one after adding the case it survived, a valid event at the window's first instant, plus two tests reproducing a failure found on the stack before fixing it).
 - Tests need Java 17+: they run in the devcontainer, not on the Windows host.
 
 ## Logging conventions
@@ -278,7 +283,9 @@ Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/ev
 
 6.7 (more gold marts) skipped: they would repeat 6.6's concepts. 6.8 was already done along the way (`lake.overwrite_partitions`: `repartition` by the partition column before `partitionBy`, one file per partition).
 
-**Next:** 6.9, row count reconciliation between layers (in / out / quarantined), logged per run; then Step 7 (table format). 5.7 (injected data issues) comes back before Step 8. 5.7 (injected data issues) comes back once bronze / silver exist.
+Row counts are reconciled on each run (6.9, `quality/reconciliation.py`): bronze checks that it wrote every landing line it read, silver events that every bronze row it read was quarantined, left out as an older day's event, written or dropped as a duplicate; both fail otherwise. The counts are taken while the writes run (`DataFrame.observe`), with AQE's empty-relation rule excluded in `build_spark` so an empty write keeps them.
+
+**Next:** Step 7, a table format (7.1: Delta Lake or Iceberg, checked against PySpark 4.2). 5.7 (injected data issues) comes back before Step 8.
 
 **Layout:**
 ```
@@ -312,13 +319,17 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
   schemas.py             explicit StructTypes: LANDING_EVENT_SCHEMA (the landing events:
                          docs/data-contract.md in code)
   spark.py               build_spark(app_name): SparkSession factory, no hardcoded master, session
-                         time zone UTC; adds the jars (expand_jars) and the s3a options (s3a_options)
+                         time zone UTC, AQE without AQEPropagateEmptyRelation (AQE_EXCLUDED_RULES:
+                         it loses observed counts); adds the jars (expand_jars) and the s3a options
+                         (s3a_options)
   jobs/                  the pipeline's entrypoints, one main() per job, owning all I/O;
                          jobs/<layer>/<table>.py builds s3a://<layer>/<table>; each: KEY, its
                          readers, log_summary, main() (the steps)
     window.py              first_day(days): the first of the last N days, today (UTC) included
     bronze/events.py       landing -> bronze events: read_landing (text, last N arrival days),
-                           to_bronze, lake.overwrite_partitions by _landing_date
+                           counted (the lines, observed by the write), to_bronze,
+                           lake.overwrite_partitions by _landing_date; reconcile (lines read = rows
+                           written)
     bronze/erp.py          the ERP's 4 tables -> bronze/erp/<table>, + _snapshot_date (today) and
                            _ingested_at, lake.overwrite_partitions by _snapshot_date
     silver/events.py       bronze -> silver events: read_bronze (every row of the last N arrival
@@ -326,7 +337,10 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            read_latest_snapshot (ERP products / categories), to_silver_events +
                            enrich_events, lake.overwrite_partitions by event_date; to_quarantine
                            -> s3a://quarantine/events by _landing_date; log_failures (rows per rule
-                           quarantined), check_unique (event_id) on the days written, read back
+                           quarantined), check_unique (event_id) on the days written, read back;
+                           counted_arrivals / counted_events (observed by the two writes) and
+                           reconcile_rows (bronze rows read = quarantined + valid of older event
+                           days + valid of the window; those = silver events + duplicates)
     silver/sessions.py     silver events -> silver sessions: sessions_since (the events from the day
                            before the window, to_sessions, the visits started in the window),
                            lake.overwrite_partitions by session_date, check_unique (session_id)
@@ -387,17 +401,21 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                            startup, **default_args; one at a time), main() with SIGTERM
   quality/               data quality checks
     checks.py              the contract's rules on bronze event rows: event_rules (name, broken
-                           condition), with_failures (+ `_failures`, the names of the rules a row
-                           breaks: corrupt, missing_<field>, unknown_event_type, negative_price,
+                           condition), failures() (the rules a row breaks, a Column) / is_valid(),
+                           with_failures (+ `_failures`, the names of the rules a row breaks:
+                           corrupt, missing_<field>, unknown_event_type, negative_price,
                            malformed_price on the raw line, event_time_after_sent_at),
                            to_quarantine (the rows breaking a rule, whole, + `_failures`),
                            failure_counts (rows per rule); duplicate_keys, check_unique (raises
                            DuplicateKeyError: a key in more than one row of a table; logs the check)
+    reconciliation.py      reconcile (rows read = the sum of where they went, a dropped part as the
+                           difference, >= 0; logs one line or raises ReconciliationError)
 tests/                 pytest suite
   conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC jar)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
-  test_spark.py          expand_jars, s3a_options (pure Python); the session time zone is UTC
+  test_spark.py          expand_jars, s3a_options (pure Python); the session time zone is UTC, AQE's
+                         excluded rule
   test_lake.py           overwrite_partitions replaces only the partitions written; overwrite replaces
                          the whole table with one file; list_files, delete; read_table (a table,
                          none, no data files); read_back (from a partition on, a write of no rows)
@@ -430,6 +448,8 @@ tests/                 pytest suite
                              reason, several rules at once, the quarantine, the counts;
                              duplicate keys (one or
                              several columns, nulls), check_unique's message
+    test_reconciliation.py   sums that add up (logged), a row lost or too many, dropped rows as the
+                             difference, more out than in
   orchestration/
     test_jobs.py             every scheduled job is a job module, every cron parses; run_job's
                              command and exit code
@@ -437,10 +457,14 @@ tests/                 pytest suite
                              fails at startup (the scheduler isn't started)
   jobs/
     test_window.py           first_day counts today, in UTC
-    bronze/test_events.py    read_landing on local folders: the day window, an empty landing
+    bronze/test_events.py    read_landing on local folders: the day window, an empty landing;
+                             counted: the lines of the days read, empty ones too, none in the days
     silver/test_events.py    read_bronze on a local table: every row of the recent arrival days
                              (late events, no event time), an empty bronze; events_since: the
-                             recent event days; read_latest_snapshot: the latest day, none
+                             recent event days; read_latest_snapshot: the latest day, none;
+                             the counts observed by the writes (one row of each kind), reconciled,
+                             a row missing from the quarantine, rows multiplied in silver, an
+                             empty quarantine
     silver/test_sessions.py  sessions_since on a local table: a visit crossing into the window
                              is left out whole, older days not read, no events
     silver/test_purchases.py purchases_since: a purchase after midnight sees its visit's cart of
@@ -544,3 +568,4 @@ Append one line per decision (date, what, why).
 - 2026-12-18: Jobs as orchestrators of named steps (6.6e, a refactor): shared helpers only for what is the same mechanics in every job (`lake.read_table`, `lake.read_back`, `window.first_day`, `check_unique` logging its check, and `with build_spark(...)`, since a `SparkSession` is a context manager), while each job keeps what is its own as small named functions and constants (`KEY`, `log_summary`, its readers). Not a `Job` base class with read / transform / write methods: the jobs differ in shape (4 ERP tables, two outputs, a whole rebuild, whole months), and a template would hide the flow a reader follows top to bottom in `main()`; not a generic summary helper either (it would save two lines per job and make each call harder to read). Verified on a frozen input: the 13 tables the 9 jobs write equal before and after, row for row.
 - 2026-12-21: New gold marts (6.7) split in five: funnel with cart abandonment, sessions, price changes, daily margins, supplier ranking with margin erosion. The funnel counts (visit, product) pairs, not events (no funnel) nor distinct sessions (not additive across categories). Cart abandonment joins the funnel (same grain); the `remove_from_cart` rate waits for 5.7, since the source never has that event. Profitability in two substeps (the joins first, the analyses on them after); price changes keep only the history of changes, leaving the SCD2 dimension to 9.2.
 - 2026-12-21: 6.7 skipped (the maintainer's call, the same day as its split): the project's aim is learning the architecture and its concepts, not a production set of marts, and the five marts would repeat what 6.6 taught (grain and additive measures, `lag`, broadcast join, rankings). Its one new concept, the join by range of the billable weight with the shipping brackets, moved to 9.1 / 9.3 (where the ERP's costs reach `fact_purchases`); the marts went to "Suggestions". 6.8 ticked without code: `lake.overwrite_partitions` already repartitions by the partition column before `partitionBy` (since 6.1b), and every silver / gold table is partitioned by a date but the one rebuilt whole.
+- 2026-12-21: Row count reconciliation (6.9) in the two jobs where rows pass through one by one: `bronze.events` (landing lines read = bronze rows written) and `silver.events` (bronze rows read = quarantined + valid of older event days + valid of the window; those = silver events + duplicates). Not in sessions, purchases or gold: they aggregate or select, so their rows don't map one to one (reconciling measures, e.g. revenue in gold = revenue in silver purchases, would be another check). Each part counted on its own, so a lost or extra row shows as a difference (a valid row without an event time, a quarantine write missing rows); the duplicates are the only part counted as the difference, checked only for not being negative, because counting them on their own means deduplicating twice. A mismatch fails the job (`ReconciliationError`), like a duplicate key: it is a bug, not bad input. The rows read are counted with `DataFrame.observe` during the writes, not with `count()` afterwards: no second pass over gzipped landing, and the same rows the write saw while the producer keeps adding batches. What was written is counted by reading it back (what is stored). Found on the stack: with AQE, an empty write (the quarantine, usually empty) lost the observed counts and the job failed; `build_spark` now excludes `AQEPropagateEmptyRelation` for every job (no other effect on results; empty branches still run, over no rows). Verified on the stack: both jobs reconcile, and silver's numbers equal plain counts over the tables (63,498 bronze rows = 0 + 0 + 63,498; 63,462 silver events + 36 duplicates).

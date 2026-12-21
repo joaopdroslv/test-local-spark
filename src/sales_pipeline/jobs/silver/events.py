@@ -25,6 +25,10 @@ the quarantine rebuilds those arrival days, so it needs every row of them). And 
 event days are written to silver: an event of an older day that arrived after midnight is left out,
 instead of replacing its day with a part of it. An event arriving after its day has left
 the window stays only in bronze (late data, TODO 8.4).
+
+Then reconciles (quality/reconciliation.py): the bronze rows read are the quarantined ones,
+the valid ones of older event days (left out, as above) and the valid ones of the window's
+days; those are the silver events written and the duplicates left out. Else the job fails.
 """
 
 import argparse
@@ -32,14 +36,15 @@ import logging
 import time
 from datetime import UTC, date, datetime
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame, Observation, SparkSession
 from pyspark.sql import functions as F
 
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.jobs import window
 from sales_pipeline.logging_setup import configure_logging
-from sales_pipeline.quality.checks import check_unique, failure_counts, to_quarantine
+from sales_pipeline.quality.checks import check_unique, failure_counts, is_valid, to_quarantine
+from sales_pipeline.quality.reconciliation import reconcile
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.silver import enrich_events, to_silver_events
 
@@ -81,6 +86,12 @@ def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     return bronze.filter(F.col("_landing_date") >= F.lit(first_day))
 
 
+def window_start(first_day: date) -> datetime:
+    """Midnight UTC of `first_day`, as an aware datetime: the same instant whatever the
+    session time zone."""
+    return datetime(first_day.year, first_day.month, first_day.day, tzinfo=UTC)
+
+
 def events_since(bronze: DataFrame, first_day: date) -> DataFrame:
     """The rows of the events that happened on `first_day` or later: silver's input.
 
@@ -88,9 +99,27 @@ def events_since(bronze: DataFrame, first_day: date) -> DataFrame:
     TODO 8.4) and the rows without an event time (they fail the checks anyway; the
     quarantine keeps them, by arrival day).
     """
-    # Midnight UTC as an aware datetime: the same instant whatever the session time zone
-    first_instant = datetime(first_day.year, first_day.month, first_day.day, tzinfo=UTC)
-    return bronze.filter(F.col("event_time") >= F.lit(first_instant))
+    return bronze.filter(F.col("event_time") >= F.lit(window_start(first_day)))
+
+
+def counted_arrivals(arrivals: DataFrame, first_day: date) -> tuple[DataFrame, Observation]:
+    """`arrivals`, counted by the query that reads them, once it has run: every row
+    (`rows`), and the valid ones of events older than the window (`older`: left out).
+
+    Counted on their own, not as what is left over: a row that is neither quarantined, nor
+    older, nor in the window (a valid row without an event time) makes the numbers differ.
+    """
+    seen = Observation("bronze_arrivals")
+    older = is_valid() & (F.col("event_time") < F.lit(window_start(first_day)))
+    counts = [F.count("*").alias("rows"), F.count_if(older).alias("older")]
+    return arrivals.observe(seen, *counts), seen
+
+
+def counted_events(events: DataFrame) -> tuple[DataFrame, Observation]:
+    """`events` (`events_since`), counted by the query that reads them, once it has run: the
+    valid ones (`valid`), which silver deduplicates."""
+    seen = Observation("window_events")
+    return events.observe(seen, F.count_if(is_valid()).alias("valid")), seen
 
 
 def read_latest_snapshot(spark: SparkSession, source: str) -> DataFrame:
@@ -131,6 +160,34 @@ def log_failures(quarantined: DataFrame) -> None:
         logger.warning("%s bronze rows quarantined: %s", row["rows"], row["rule"])
 
 
+def reconcile_rows(
+    arrivals_seen: Observation,
+    events_seen: Observation,
+    written: DataFrame,
+    quarantined: DataFrame,
+) -> None:
+    """Check that every bronze row read went somewhere, and log it (or raise
+    ReconciliationError). `written` / `quarantined`: the days the run wrote, read back."""
+    arrivals = arrivals_seen.get
+    valid = events_seen.get["valid"]
+    reconcile(
+        arrivals["rows"],
+        "bronze rows read",
+        {
+            "quarantined": quarantined.count(),
+            "valid of older event days (left out)": arrivals["older"],
+            "valid of the window": valid,
+        },
+    )
+    # The duplicates are only what is left: deduplication can remove rows, never add them
+    reconcile(
+        valid,
+        "valid rows of the window",
+        {"silver events": written.count()},
+        dropped="duplicates (left out)",
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     configure_logging()
@@ -149,22 +206,28 @@ def main(argv: list[str] | None = None) -> None:
         events = events_since(arrivals, first_day)
         products = read_latest_snapshot(spark, f"{settings.bronze_erp_uri}/products")
         categories = read_latest_snapshot(spark, f"{settings.bronze_erp_uri}/categories")
+        # Counted by the writes: each observed DataFrame goes into one query only
+        observed_events, events_seen = counted_events(events)
         silver = enrich_events(
-            to_silver_events(events), products, categories, settings.user_hash_salt
+            to_silver_events(observed_events), products, categories, settings.user_hash_salt
         )
         # Replaces the event days built, one file per day
         lake.overwrite_partitions(silver, target, "event_date")
         logger.info("Wrote %s, event days since %s (%.1fs)", target, first_day, time.time() - start)
         # The rows failing the checks: every arrival day read, rebuilt (one file per day)
-        quarantine = to_quarantine(arrivals)
+        observed_arrivals, arrivals_seen = counted_arrivals(arrivals, first_day)
+        quarantine = to_quarantine(observed_arrivals)
         lake.overwrite_partitions(quarantine, quarantine_target, "_landing_date")
         logger.info("Wrote %s, arrival days since %s", quarantine_target, first_day)
 
         written = lake.read_back(spark, target, silver.schema, "event_date", first_day)
-        log_summary(written, events)
-        log_failures(
-            lake.read_back(spark, quarantine_target, quarantine.schema, "_landing_date", first_day)
+        quarantined = lake.read_back(
+            spark, quarantine_target, quarantine.schema, "_landing_date", first_day
         )
+        log_summary(written, events)
+        log_failures(quarantined)
+        # Every bronze row read accounted for: else rows were lost or multiplied (a bug)
+        reconcile_rows(arrivals_seen, events_seen, written, quarantined)
         # The key, unique in what was written: else the table is wrong, and the job fails
         check_unique(written, KEY, target)
 

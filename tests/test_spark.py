@@ -37,3 +37,10 @@ def test_s3a_options_follow_the_endpoint_scheme(monkeypatch):
 def test_the_session_time_zone_is_utc(spark):
     # The test session is built by build_spark, like every job's
     assert spark.conf.get("spark.sql.session.timeZone") == "UTC"
+
+
+def test_adaptive_execution_keeps_empty_queries_as_planned(spark):
+    # Else an empty result drops the counts a job observes (quality/reconciliation.py)
+    assert spark.conf.get("spark.sql.adaptive.optimizer.excludedRules") == (
+        "org.apache.spark.sql.execution.adaptive.AQEPropagateEmptyRelation"
+    )

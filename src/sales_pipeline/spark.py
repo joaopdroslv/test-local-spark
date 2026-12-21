@@ -6,6 +6,8 @@ from pyspark.sql import SparkSession
 
 from sales_pipeline.config import Settings, load_settings
 
+AQE_EXCLUDED_RULES = "org.apache.spark.sql.execution.adaptive.AQEPropagateEmptyRelation"
+
 
 def build_spark(app_name: str, settings: Settings | None = None) -> SparkSession:
     """Create (or reuse) the SparkSession of a job.
@@ -31,6 +33,12 @@ def build_spark(app_name: str, settings: Settings | None = None) -> SparkSession
         # day a timestamp falls on (to_date, partitions by day) and how timestamps are shown.
         # Spark's default is the JVM's, i.e. the machine's
         .config("spark.sql.session.timeZone", "UTC")
+        # When a stage's output turns out empty, this adaptive-execution rule replaces the
+        # rest of the query by an empty relation, and the counts a job observes on its rows
+        # (DataFrame.observe, quality/reconciliation.py) are lost with it: `get` then fails
+        # (verified on 4.2; an empty quarantine is the usual case). Without the rule the
+        # query runs as planned, over no rows: same result
+        .config("spark.sql.adaptive.optimizer.excludedRules", AQE_EXCLUDED_RULES)
     )
     if settings.spark_master:
         builder = builder.master(settings.spark_master)

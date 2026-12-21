@@ -12,6 +12,9 @@ never duplicates rows. Re-reading whole days is the simple way to never miss a b
 that arrived after the previous run, or around midnight); reading only what is new is
 incremental processing (TODO Step 8). Landing keeps objects for LANDING_RETENTION_DAYS (7):
 bronze is where the history stays.
+
+Then reconciles: the bronze rows of the days written are exactly the landing lines read
+(bronze drops nothing), or the job fails (quality/reconciliation.py).
 """
 
 import argparse
@@ -20,13 +23,14 @@ import time
 from datetime import date
 
 from pyspark.errors import AnalysisException
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame, Observation, SparkSession
 from pyspark.sql import functions as F
 
 from sales_pipeline import lake
 from sales_pipeline.config import load_settings
 from sales_pipeline.jobs import window
 from sales_pipeline.logging_setup import configure_logging
+from sales_pipeline.quality.reconciliation import reconcile
 from sales_pipeline.spark import build_spark
 from sales_pipeline.transforms.bronze import to_bronze
 
@@ -67,6 +71,16 @@ def read_landing(spark: SparkSession, source: str, first_day: date) -> DataFrame
     )
 
 
+def counted(lines: DataFrame) -> tuple[DataFrame, Observation]:
+    """`lines`, counted (`rows`) by the query that reads them, once it has run.
+
+    Counted as the write reads them, not by reading landing again after it: that would cost
+    a second pass over the gzipped files, and count the batches the producer sent meanwhile.
+    """
+    seen = Observation("landing_lines")
+    return lines.observe(seen, F.count("*").alias("rows")), seen
+
+
 def log_summary(written: DataFrame) -> None:
     """One line per arrival day written: rows, corrupt ones, landing files."""
     summary = written.groupBy("_landing_date").agg(
@@ -93,6 +107,7 @@ def main(argv: list[str] | None = None) -> None:
         if lines is None:
             logger.info("Nothing in %s yet", source)
             return
+        lines, lines_seen = counted(lines)
         bronze = to_bronze(lines, F.current_timestamp())
         # Replaces the arrival days read, one file per day (~1.4M events at real time)
         lake.overwrite_partitions(bronze, target, "_landing_date")
@@ -100,7 +115,12 @@ def main(argv: list[str] | None = None) -> None:
             "Wrote %s, arrival days since %s (%.1fs)", target, first_day, time.time() - start
         )
         # Read back from bronze: cheap (Parquet, not gzipped JSON)
-        log_summary(lake.read_back(spark, target, bronze.schema, "_landing_date", first_day))
+        written = lake.read_back(spark, target, bronze.schema, "_landing_date", first_day)
+        log_summary(written)
+        # Every line read is a bronze row: else lines were lost (or doubled), and the job fails
+        reconcile(
+            lines_seen.get["rows"], "landing lines read", {f"rows in {target}": written.count()}
+        )
 
 
 if __name__ == "__main__":

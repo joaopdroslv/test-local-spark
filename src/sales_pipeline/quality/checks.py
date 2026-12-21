@@ -65,13 +65,22 @@ def event_rules() -> list[tuple[str, Column]]:
     ]
 
 
-def with_failures(bronze: DataFrame) -> DataFrame:
-    """Bronze event rows + `_failures` (array of rule names; empty: the row is valid)."""
+def failures() -> Column:
+    """The names of the rules a bronze event row breaks (an array; empty: the row is valid)."""
     # when() without otherwise() is null when its condition is false or null; array_compact
     # drops the nulls
     broken = F.array_compact(F.array(*[F.when(rule, name) for name, rule in event_rules()]))
-    failures = F.when(F.col("_is_corrupt"), F.array(F.lit("corrupt"))).otherwise(broken)
-    return bronze.withColumn("_failures", failures)
+    return F.when(F.col("_is_corrupt"), F.array(F.lit("corrupt"))).otherwise(broken)
+
+
+def is_valid() -> Column:
+    """True when a bronze event row breaks no rule: the rows silver keeps."""
+    return F.size(failures()) == 0
+
+
+def with_failures(bronze: DataFrame) -> DataFrame:
+    """Bronze event rows + `_failures` (array of rule names; empty: the row is valid)."""
+    return bronze.withColumn("_failures", failures())
 
 
 def to_quarantine(bronze: DataFrame) -> DataFrame:
