@@ -13,6 +13,7 @@ DDL = "event_id string, day date"
 
 
 def test_overwrite_partitions_replaces_only_the_partitions_written(spark, tmp_path):
+
     target = str(tmp_path / "table")
     first_run = [("a", date(2026, 12, 1)), ("b", date(2026, 12, 10)), ("c", date(2026, 12, 10))]
     lake.overwrite_partitions(df=spark.createDataFrame(first_run, DDL), uri=target, column="day")
@@ -30,6 +31,7 @@ def test_overwrite_partitions_replaces_only_the_partitions_written(spark, tmp_pa
 
 
 def test_list_files_and_delete(spark, tmp_path):
+
     target = str(tmp_path / "table")
     spark.range(3).write.parquet(target)
 
@@ -41,6 +43,7 @@ def test_list_files_and_delete(spark, tmp_path):
 
 
 def test_overwrite_replaces_the_whole_table_with_one_file(spark, tmp_path):
+
     target = str(tmp_path / "table")
     lake.overwrite(df=spark.createDataFrame([("a", date(2026, 12, 1))], DDL), uri=target)
 
@@ -56,6 +59,7 @@ def test_overwrite_replaces_the_whole_table_with_one_file(spark, tmp_path):
 
 
 def test_read_table_reads_a_table(spark, tmp_path):
+
     target = str(tmp_path / "table")
     spark.createDataFrame([("a", date(2026, 12, 1))], DDL).write.parquet(target)
 
@@ -63,10 +67,12 @@ def test_read_table_reads_a_table(spark, tmp_path):
 
 
 def test_read_table_without_a_table_is_none(spark, tmp_path):
+
     assert lake.read_table(spark=spark, uri=str(tmp_path / "table")) is None
 
 
 def test_read_table_without_data_files_is_none(spark, tmp_path):
+
     # A write of no rows leaves only _SUCCESS: no schema to read
     target = str(tmp_path / "table")
     spark.createDataFrame([], DDL).write.partitionBy("day").parquet(target)
@@ -75,6 +81,7 @@ def test_read_table_without_data_files_is_none(spark, tmp_path):
 
 
 def test_read_table_raises_other_errors(spark):
+
     # Any other analysis error is a real problem, not "nothing yet": a stand-in session
     # whose read.parquet fails like a query on a column that doesn't exist
     failing = SimpleNamespace(
@@ -86,6 +93,7 @@ def test_read_table_raises_other_errors(spark):
 
 
 def test_read_back_reads_the_partitions_from_the_first_day_on(spark, tmp_path):
+
     target = str(tmp_path / "table")
     rows = [("a", date(2026, 12, 8)), ("b", date(2026, 12, 9)), ("c", date(2026, 12, 10))]
     written = spark.createDataFrame(rows, DDL)
@@ -107,6 +115,7 @@ def test_read_back_reads_the_partitions_from_the_first_day_on(spark, tmp_path):
 
 
 def test_read_back_of_a_write_of_no_rows_is_empty(spark, tmp_path):
+
     target = str(tmp_path / "table")
     written = spark.createDataFrame([], DDL)
     written.write.partitionBy("day").parquet(target)

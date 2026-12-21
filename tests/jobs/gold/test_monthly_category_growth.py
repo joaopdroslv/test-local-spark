@@ -12,6 +12,7 @@ DAILY_SALES_DDL = (
 
 
 def test_read_daily_sales_reads_every_day(spark, tmp_path):
+
     source = str(tmp_path / "daily_sales")
     days = [date(2026, 10, 1), date(2026, 11, 30), date(2026, 12, 18)]
     spark.createDataFrame(
@@ -24,10 +25,12 @@ def test_read_daily_sales_reads_every_day(spark, tmp_path):
 
 
 def test_read_daily_sales_without_a_table_is_none(spark, tmp_path):
+
     assert read_daily_sales(spark=spark, source=str(tmp_path / "daily_sales")) is None
 
 
 def test_read_daily_sales_of_a_table_without_data_files_is_none(spark, tmp_path):
+
     source = str(tmp_path / "daily_sales")
     spark.createDataFrame([], DAILY_SALES_DDL).write.partitionBy("sale_date").parquet(source)
 

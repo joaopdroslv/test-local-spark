@@ -36,11 +36,13 @@ DEFAULT_LAKE_ENDPOINT = "http://host.docker.internal:9100"
 
 
 def _env(name: str, default: str) -> str:
+
     return os.environ.get(ENV_PREFIX + name, default)
 
 
 @dataclass(frozen=True)
 class Settings:
+
     data_dir: str
     # In local mode every task runs as a thread inside the driver JVM and shares its heap,
     # so this is effectively the memory of the whole "cluster". Spark's default (1g) is
@@ -68,72 +70,86 @@ class Settings:
     @property
     def rees46_dir(self) -> str:
         """REES46 source files (monthly .csv.gz): the source system, outside the lake."""
+
         return f"{self.data_dir}/source/rees46"
 
     @property
     def erp_db_path(self) -> str:
         """The simulated ERP database (SQLite file): another source system."""
+
         return f"{self.data_dir}/source/erp/erp.db"
 
     @property
     def landing_events_uri(self) -> str:
         """Where the producer delivers the events (docs/data-contract.md)."""
+
         return self.lake_uri("landing", "events")
 
     @property
     def bronze_events_uri(self) -> str:
         """The bronze events table (Parquet, partitioned by `_landing_date`)."""
+
         return self.lake_uri("bronze", "events")
 
     @property
     def bronze_erp_uri(self) -> str:
         """The ERP's daily snapshots, one table per folder (Parquet, by `_snapshot_date`)."""
+
         return self.lake_uri("bronze", "erp")
 
     @property
     def silver_events_uri(self) -> str:
         """The silver events table (Parquet, partitioned by `event_date`)."""
+
         return self.lake_uri("silver", "events")
 
     @property
     def silver_sessions_uri(self) -> str:
         """The silver sessions table, one row per visit (Parquet, by `session_date`)."""
+
         return self.lake_uri("silver", "sessions")
 
     @property
     def silver_purchases_uri(self) -> str:
         """The silver purchases table, one row per purchase (Parquet, by `event_date`)."""
+
         return self.lake_uri("silver", "purchases")
 
     @property
     def quarantine_events_uri(self) -> str:
         """The bronze event rows that failed the data quality checks, with their reasons
         (Parquet, by `_landing_date`). A bucket of its own: the rows carry personal data."""
+
         return self.lake_uri("quarantine", "events")
 
     @property
     def gold_daily_sales_uri(self) -> str:
         """Purchases and revenue per day, category and brand (Parquet, by `sale_date`)."""
+
         return self.lake_uri("gold", "daily_sales")
 
     @property
     def gold_monthly_category_growth_uri(self) -> str:
         """Revenue per month and category, with the growth over the month before (Parquet,
         one file, rebuilt whole)."""
+
         return self.lake_uri("gold", "monthly_category_growth")
 
     @property
     def gold_top_products_uri(self) -> str:
         """The top products of each month within their department (Parquet, by `month`)."""
+
         return self.lake_uri("gold", "top_products")
 
     @property
     def gold_top_customers_uri(self) -> str:
         """The top customers of each month (Parquet, by `month`)."""
+
         return self.lake_uri("gold", "top_customers")
 
     def lake_uri(self, bucket: str, *parts: str) -> str:
         """`lake_uri("bronze", "orders")` -> "s3a://bronze/orders" (s3a: Hadoop's S3 client)."""
+
         return "/".join([f"s3a://{bucket}", *parts])
 
 
@@ -143,6 +159,7 @@ def load_settings() -> Settings:
     A function instead of a module-level constant, so the environment is read when a job
     starts (and tests can change it), not once at import time.
     """
+
     return Settings(
         data_dir=_env(name="DATA_DIR", default="data").rstrip("/"),
         driver_memory=_env(name="DRIVER_MEMORY", default="4g"),

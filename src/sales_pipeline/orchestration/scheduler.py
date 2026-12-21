@@ -29,6 +29,7 @@ logger = logging.getLogger("sales_pipeline.orchestration.scheduler")
 
 def build_scheduler(jobs: dict[str, str] = scheduled_jobs) -> BlockingScheduler:
     """A scheduler for `jobs` ({job: cron}), not started yet."""
+
     scheduler = BlockingScheduler(
         executors={"default": ThreadPoolExecutor(max_workers=1)}, timezone=UTC
     )
@@ -46,12 +47,14 @@ def build_scheduler(jobs: dict[str, str] = scheduled_jobs) -> BlockingScheduler:
 
 
 def main() -> None:
+
     configure_logging()
     scheduler = build_scheduler()
 
     # docker stop sends SIGTERM: stop scheduling, and let a running job finish (the process
     # exits once the worker thread is done; the compose gives it stop_grace_period)
     def stop(signum: int, _frame: object) -> None:
+
         logger.info(
             "%s received: no new runs, waiting for a running job", signal.Signals(signum).name
         )

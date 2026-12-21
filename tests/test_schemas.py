@@ -21,10 +21,12 @@ ROW = re.compile(r"^\| `(?P<name>\w+)` \| `(?P<type>[^`]+)` \| (?P<nullable>yes|
 
 
 def contract_section(title: str) -> str:
+
     return CONTRACT.read_text(encoding="utf-8").split(f"## {title}", 1)[1].split("\n## ", 1)[0]
 
 
 def test_landing_schema_matches_the_contract_fields_table():
+
     table = [
         (m["name"], m["type"], m["nullable"] == "yes")
         for m in map(ROW.match, contract_section("Fields").splitlines())
@@ -36,6 +38,7 @@ def test_landing_schema_matches_the_contract_fields_table():
 
 
 def test_contract_example_reads_exactly_with_the_schema(spark, tmp_path):
+
     example = contract_section("Fields").split("```json", 1)[1].split("```", 1)[0]
     event_line = json.dumps(json.loads(example))  # the example is wrapped over lines
     (tmp_path / "batch.jsonl").write_text(event_line + "\n", encoding="utf-8")
@@ -65,6 +68,7 @@ def test_contract_example_reads_exactly_with_the_schema(spark, tmp_path):
 
 
 def test_a_producer_batch_reads_exactly_with_the_schema(spark, tmp_path):
+
     source_row = {
         "event_time": "2019-10-01 00:00:00 UTC",
         "event_type": "view",
@@ -119,6 +123,7 @@ def test_a_producer_batch_reads_exactly_with_the_schema(spark, tmp_path):
 
 def erp_contract_tables() -> dict[str, list[str]]:
     """{table: its BIGINT columns}, from the ERP part's "Tables" section of the contract."""
+
     section = CONTRACT.read_text(encoding="utf-8").split("# Data contract: ERP database", 1)[1]
     tables: dict[str, list[str]] = {}
     for line in section.split("## Tables", 1)[1].split("\n## ", 1)[0].splitlines():
@@ -130,6 +135,7 @@ def erp_contract_tables() -> dict[str, list[str]]:
 
 
 def test_erp_tables_and_bigint_columns_match_the_contract():
+
     tables = erp_contract_tables()
 
     assert list(tables) == list(ERP_TABLES)

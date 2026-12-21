@@ -24,6 +24,7 @@ def build_spark(app_name: str, settings: Settings | None = None) -> SparkSession
     case with `python job.py`. Under spark-submit the driver JVM is already running, so
     memory has to be passed as `spark-submit --driver-memory` instead.
     """
+
     settings = settings or load_settings()
 
     builder = (
@@ -61,6 +62,7 @@ def expand_jars(spec: str) -> str:
     executors) logs "Jar /opt/.../*.jar not found". Expanding here gives both the same list.
     A pattern that matches nothing is an error: better to fail now than at the first s3a://.
     """
+
     jars: list[str] = []
     for entry in (item.strip() for item in spec.split(",")):
         if not entry:
@@ -83,6 +85,7 @@ def s3a_options(settings: Settings) -> dict[str, str]:
     The keys are safe in the Spark UI: Spark redacts any option matching
     spark.redaction.regex (secret, password, token, access.key) in its Environment tab.
     """
+
     return {
         "spark.hadoop.fs.s3a.endpoint": settings.lake_endpoint,
         "spark.hadoop.fs.s3a.access.key": settings.lake_access_key,

@@ -56,6 +56,7 @@ def make_bronze(spark):
     """Bronze rows from partial dicts over DEFAULT_ROW."""
 
     def make(*overrides):
+
         fields = [field.split()[0] for field in BRONZE_DDL.split(", ")]
         rows = [tuple((DEFAULT_ROW | override)[name] for name in fields) for override in overrides]
         return spark.createDataFrame(rows, BRONZE_DDL)
@@ -65,6 +66,7 @@ def make_bronze(spark):
 
 def silver_rows(spark, *overrides):
     """Expected silver rows from partial dicts over DEFAULT_ROW (event_date: the 10th)."""
+
     rows = [
         tuple(
             (DEFAULT_ROW | {"event_date": date(2026, 12, 10)} | override)[name]
@@ -76,15 +78,18 @@ def silver_rows(spark, *overrides):
 
 
 def assert_silver(actual, expected):
+
     # to_silver_events promises no order: the write partitions the rows anyway
     assert_df_equality(actual, expected, ignore_nullable=True, ignore_row_order=True)
 
 
 def test_a_valid_event_keeps_its_fields_and_gets_its_utc_day(spark, make_bronze):
+
     assert_silver(actual=to_silver_events(make_bronze({})), expected=silver_rows(spark, {}))
 
 
 def test_rows_failing_the_quality_checks_are_dropped(spark, make_bronze):
+
     # Each a different event (its own product), so dropping it is not deduplication; one
     # row per kind of rule (every rule is tested in tests/quality/test_checks.py)
     bronze = make_bronze(
@@ -109,6 +114,7 @@ def test_rows_failing_the_quality_checks_are_dropped(spark, make_bronze):
 
 
 def test_a_re_sent_event_is_kept_once_from_its_first_delivery(spark, make_bronze):
+
     resent = {"sent_at": datetime(2026, 12, 11, 0, 1), "_source_file": RESENT_BATCH}
     # The re-sent copy first: the order rows arrive in must not matter
     bronze = make_bronze(resent, {})
@@ -117,6 +123,7 @@ def test_a_re_sent_event_is_kept_once_from_its_first_delivery(spark, make_bronze
 
 
 def test_a_re_sent_event_with_a_new_event_time_is_still_the_same_event(spark, make_bronze):
+
     # After a crash the producer re-sends from its saved position on a new replay clock:
     # same event_id, later event_time. Only the event_id tells it is the same event
     resent = {
@@ -130,6 +137,7 @@ def test_a_re_sent_event_with_a_new_event_time_is_still_the_same_event(spark, ma
 
 
 def test_identical_source_rows_are_kept_once_whatever_their_event_id(spark, make_bronze):
+
     bronze = make_bronze(
         {"event_id": "2019-Oct:18"},
         {},
@@ -141,6 +149,7 @@ def test_identical_source_rows_are_kept_once_whatever_their_event_id(spark, make
 
 
 def test_of_identical_source_rows_the_first_delivered_is_kept(spark, make_bronze):
+
     later = {"sent_at": datetime(2026, 12, 11, 0, 1), "_source_file": RESENT_BATCH}
     bronze = make_bronze(later, {"event_id": "2019-Oct:18"})
 
@@ -150,6 +159,7 @@ def test_of_identical_source_rows_the_first_delivered_is_kept(spark, make_bronze
 
 
 def test_identical_rows_with_nulls_are_duplicates_too(spark, make_bronze):
+
     no_codes = {"category_code": None, "brand": None, "user_session": None}
     bronze = make_bronze(no_codes, no_codes | {"event_id": "2019-Oct:18"})
 
@@ -171,6 +181,7 @@ def test_identical_rows_with_nulls_are_duplicates_too(spark, make_bronze):
     ],
 )
 def test_rows_differing_in_any_field_are_different_events(spark, make_bronze, change):
+
     other = change | {"event_id": "2019-Oct:18"}
 
     assert_silver(
@@ -201,6 +212,7 @@ ERP_CATEGORIES = [
 
 
 def user_hash(user_id):
+
     return hashlib.sha256(f"{SALT}{user_id}".encode()).hexdigest()
 
 
@@ -220,10 +232,12 @@ DEFAULT_ENRICHED = DEFAULT_ROW | {
 @pytest.fixture
 def enrich(spark):
     """enrich_events over silver rows (partial dicts over DEFAULT_ROW) and the ERP above."""
+
     products = spark.createDataFrame(ERP_PRODUCTS, "product_id bigint, category_id bigint")
     categories = spark.createDataFrame(ERP_CATEGORIES, "category_id bigint, category_code string")
 
     def run(*overrides):
+
         return enrich_events(
             events=silver_rows(spark, *overrides),
             products=products,
@@ -235,6 +249,7 @@ def enrich(spark):
 
 
 def enriched_rows(spark, *overrides):
+
     rows = [
         tuple((DEFAULT_ENRICHED | override)[name] for name in ENRICHED_COLUMNS)
         for override in overrides
@@ -243,6 +258,7 @@ def enriched_rows(spark, *overrides):
 
 
 def test_the_category_comes_from_the_erp_not_from_the_event(spark, enrich):
+
     # The event says what December's reclassification says (TODO 4.4); the ERP keeps the
     # category the product was first seen with
     december = {"category_id": 2053013555631882999, "category_code": "sport.bicycle"}
@@ -251,6 +267,7 @@ def test_the_category_comes_from_the_erp_not_from_the_event(spark, enrich):
 
 
 def test_an_erp_category_without_a_code_leaves_the_code_empty(spark, enrich):
+
     # The event has a code (December gives codes to products that had none): not used
     no_code = {
         "category_id": 20,
@@ -265,6 +282,7 @@ def test_an_erp_category_without_a_code_leaves_the_code_empty(spark, enrich):
 
 
 def test_a_product_the_erp_does_not_know_keeps_the_events_category(spark, enrich):
+
     unknown = {"product_id": 99, "category_id": 7, "category_code": " Kids.Toys "}
 
     assert_silver(
@@ -277,6 +295,7 @@ def test_a_product_the_erp_does_not_know_keeps_the_events_category(spark, enrich
 
 
 def test_the_category_code_is_split_into_levels(spark, enrich):
+
     piano = {
         "category_id": 30,
         "category_code": "electronics.audio.music_tools.piano",
@@ -296,10 +315,12 @@ def test_the_category_code_is_split_into_levels(spark, enrich):
     [(" Samsung ", "samsung"), ("", None), ("   ", None), (None, None)],
 )
 def test_the_brand_is_trimmed_lowercase_and_null_when_empty(spark, enrich, brand, clean):
+
     assert_silver(actual=enrich({"brand": brand}), expected=enriched_rows(spark, {"brand": clean}))
 
 
 def test_the_user_id_is_replaced_by_its_salted_hash(spark, enrich):
+
     # sha256(salt + user_id): the same user always gets the same hash, another user another
     other = {"event_id": "2019-Oct:18", "user_id": 1}
 

@@ -20,6 +20,7 @@ SQLITE_JDBC_JARS = ",".join(glob.glob("/opt/spark/extra-jars/sqlite-jdbc-*.jar")
 
 @pytest.fixture(scope="session")
 def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
+
     # Explicit settings instead of load_settings(): tests must not depend on the
     # SALES_PIPELINE_* variables of whoever runs them
     settings = Settings(

@@ -34,6 +34,7 @@ KEY = ["month", "category_id", "category_code", "category_l1"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--input", help="gold daily sales table (default: s3a://gold/daily_sales)")
     parser.add_argument(
@@ -46,11 +47,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def read_daily_sales(spark: SparkSession, source: str) -> DataFrame | None:
     """Every day of the gold daily sales in `source`; None if there are no sales yet (no
     table, or one without data files, whose schema plain Parquet can't tell)."""
+
     return lake.read_table(spark=spark, uri=source)
 
 
 def log_summary(written: DataFrame) -> None:
     """One line per month: categories, revenue, and how many have a growth."""
+
     summary = written.groupBy("month").agg(
         F.count("*").alias("categories"),
         F.sum("revenue").alias("revenue"),
@@ -63,6 +66,7 @@ def log_summary(written: DataFrame) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     configure_logging()
     settings = load_settings()

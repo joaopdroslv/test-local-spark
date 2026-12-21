@@ -39,6 +39,7 @@ def bronze_of(spark):
     """to_bronze over the given lines, all from FILE, ingested at a fixed time."""
 
     def run(*lines):
+
         df = spark.createDataFrame(
             [(line, date(2026, 12, 10), 15, FILE) for line in lines], LINES_DDL
         )
@@ -49,6 +50,7 @@ def bronze_of(spark):
 
 def expected_rows(spark, *rows):
     """Bronze rows: the event's fields as SQL literals, then _raw and _is_corrupt."""
+
     return spark.createDataFrame(
         [
             (*fields, raw, corrupt, FILE, date(2026, 12, 10), 15, None)
@@ -59,6 +61,7 @@ def expected_rows(spark, *rows):
 
 
 def parsed_fields(event_id="2019-Oct:17", product_id=1004856, price="130.76"):
+
     return (
         event_id,
         datetime(2026, 12, 10, 15, 39, 51, 250000),  # session time zone: UTC
@@ -75,6 +78,7 @@ def parsed_fields(event_id="2019-Oct:17", product_id=1004856, price="130.76"):
 
 
 def test_a_valid_line_is_parsed_and_kept_as_received(spark, bronze_of):
+
     line = json.dumps(EVENT)
 
     assert_df_equality(
@@ -85,6 +89,7 @@ def test_a_valid_line_is_parsed_and_kept_as_received(spark, bronze_of):
 
 
 def test_a_line_that_is_not_json_keeps_its_row(spark, bronze_of):
+
     line = '{"event_id": "2019-Oct:17", "event_time": '  # cut off
 
     assert_df_equality(
@@ -95,6 +100,7 @@ def test_a_line_that_is_not_json_keeps_its_row(spark, bronze_of):
 
 
 def test_a_value_of_the_wrong_type_is_null_and_flags_the_row(spark, bronze_of):
+
     line = json.dumps(EVENT | {"product_id": "abc"})
 
     assert_df_equality(
@@ -105,6 +111,7 @@ def test_a_value_of_the_wrong_type_is_null_and_flags_the_row(spark, bronze_of):
 
 
 def test_unknown_fields_stay_in_the_raw_line(spark, bronze_of):
+
     line = json.dumps(EVENT | {"coupon": "XMAS10"})
 
     assert_df_equality(
@@ -115,6 +122,7 @@ def test_unknown_fields_stay_in_the_raw_line(spark, bronze_of):
 
 
 def test_a_comma_decimal_price_is_coerced_not_flagged(spark, bronze_of):
+
     # Spark's JSON parsing turns "12,50" into 1250.00 without complaint: bronze can't see
     # it, which is why the quality checks validate money on `_raw` (TODO 6.4)
     line = json.dumps(EVENT | {"price": "12,50"})
@@ -127,6 +135,7 @@ def test_a_comma_decimal_price_is_coerced_not_flagged(spark, bronze_of):
 
 
 def test_an_empty_line_is_corrupt(spark, bronze_of):
+
     assert_df_equality(
         bronze_of(""),
         expected_rows(spark, (*[None] * 11, "", True)),

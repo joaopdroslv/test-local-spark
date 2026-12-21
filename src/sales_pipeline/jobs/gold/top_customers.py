@@ -37,6 +37,7 @@ KEY = ["month", "user_hash"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--days",
@@ -59,6 +60,7 @@ def purchases_of_months(spark: SparkSession, source: str, first_day: date) -> Da
     From the first day of `first_day`'s month: a month is ranked from all its purchases. A
     filter on the partition column, so older days are never opened.
     """
+
     purchases = lake.read_table(spark=spark, uri=source)
     if purchases is None:
         return None
@@ -67,6 +69,7 @@ def purchases_of_months(spark: SparkSession, source: str, first_day: date) -> Da
 
 def log_summary(written: DataFrame) -> None:
     """One line per month written: the rows in the top, purchases, revenue."""
+
     summary = written.groupBy("month").agg(
         F.count("*").alias("rows"),
         F.sum("purchases").alias("purchases"),
@@ -77,6 +80,7 @@ def log_summary(written: DataFrame) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     configure_logging()
     settings = load_settings()

@@ -23,6 +23,7 @@ JDBC_PROPERTIES = {"driver": "org.sqlite.JDBC"}
 
 def jdbc_url(path: str) -> str:
     """`jdbc_url("data/source/erp/erp.db")` -> "jdbc:sqlite:data/source/erp/erp.db"."""
+
     return f"jdbc:sqlite:{path}"
 
 
@@ -67,6 +68,7 @@ CREATE TABLE shipping_rates (
 
 def create_database(path: str) -> None:
     """Create an empty ERP database at `path`, replacing any previous one."""
+
     db = Path(path)
     db.parent.mkdir(parents=True, exist_ok=True)
     db.unlink(missing_ok=True)
@@ -81,6 +83,7 @@ def foreign_key_violations(path: str) -> list[tuple]:
     SQLite only enforces foreign keys on connections that enable them (PRAGMA
     foreign_keys = ON), which Spark's JDBC connections don't: check after loading.
     """
+
     conn = sqlite3.connect(path)
     try:
         return conn.execute("PRAGMA foreign_key_check").fetchall()

@@ -114,10 +114,12 @@ def _draw(salt: str, key: str) -> Column:
 
     Different salts give independent draws for the same key (margin, weight, ...).
     """
+
     return F.pmod(F.xxhash64(F.lit(salt), F.col(key)), F.lit(1_000_000)) / 1_000_000
 
 
 def _between(low: str, high: str, draw: Column) -> Column:
+
     return F.col(low) + (F.col(high) - F.col(low)) * draw
 
 
@@ -131,6 +133,7 @@ def product_catalog(events: DataFrame) -> DataFrame:
     - brand: the most frequent one (nulls ignored);
     - list price: the highest price it was seen at.
     """
+
     # Ties (same second) broken by the category itself, so the result never depends on
     # the order Spark happens to see the rows in
     first_seen = F.struct("event_time", "category_id")
@@ -145,6 +148,7 @@ def product_catalog(events: DataFrame) -> DataFrame:
 
 def categories(catalog: DataFrame) -> DataFrame:
     """The ERP's categories: one row per category_id, with the ranges of its best rule."""
+
     rules = catalog.sparkSession.createDataFrame(CATEGORY_RULES, RULES_DDL)
     seen = catalog.groupBy("category_id").agg(
         F.mode("category_code", deterministic=True).alias("category_code")
@@ -179,6 +183,7 @@ def categories(catalog: DataFrame) -> DataFrame:
 
 def suppliers(spark: SparkSession) -> DataFrame:
     """SUPPLIER_COUNT suppliers, ids 1..N, with made-up names and countries."""
+
     rows = [
         (
             i + 1,
@@ -193,6 +198,7 @@ def suppliers(spark: SparkSession) -> DataFrame:
 
 def products(catalog: DataFrame, categories: DataFrame) -> DataFrame:
     """The ERP's products: supplier, unit cost, weight and package dimensions."""
+
     margin = _between(
         low="margin_min", high="margin_max", draw=_draw(salt="margin", key="product_id")
     )
@@ -235,6 +241,7 @@ def products(catalog: DataFrame, categories: DataFrame) -> DataFrame:
 
 def shipping_rates(spark: SparkSession) -> DataFrame:
     """The carrier's price table (SHIPPING_RATES)."""
+
     return spark.createDataFrame(
         SHIPPING_RATES, "min_kg double, max_kg double, cost string"
     ).withColumn("cost", F.col("cost").cast("decimal(10,2)"))

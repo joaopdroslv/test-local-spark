@@ -30,6 +30,7 @@ def with_visits(events: DataFrame) -> DataFrame:
     time then gives its id. Every table about visits (sessions, purchases) tags its events
     here, so they all get the same `session_id`.
     """
+
     session = Window.partitionBy("user_session", "user_hash").orderBy("event_time", "event_id")
     previous = F.lag("event_time").over(session)
     starts_visit = previous.isNull() | (previous < F.col("event_time") - F.expr(VISIT_TIMEOUT))
@@ -55,6 +56,7 @@ def to_sessions(events: DataFrame) -> DataFrame:
     started. Events without a `user_session` (33 in the whole source) are left out."""
 
     def count_of(event_type: str):
+
         return F.count_if(F.col("event_type") == event_type)
 
     visits = (

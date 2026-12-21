@@ -8,6 +8,7 @@ from pyspark.sql import SparkSession
 
 @pytest.fixture(scope="session")
 def spark() -> Iterator[SparkSession]:
+
     session = (
         SparkSession.builder.master("local[1]")  # one core: deterministic task order
         .appName("simulated-erp-tests")

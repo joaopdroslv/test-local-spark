@@ -15,6 +15,7 @@ UNKNOWN = "unknown"
 
 def label(column: str) -> Column:
     """`column`, with `"unknown"` for a null."""
+
     return F.coalesce(F.col(column), F.lit(UNKNOWN)).alias(column)
 
 
@@ -30,6 +31,7 @@ def daily_sales(purchases: DataFrame) -> DataFrame:
     of distinct buyers or an average ticket would not (a buyer of two days counted twice):
     they are computed when queried, from the rows they are about.
     """
+
     return purchases.groupBy(
         F.col("event_date").alias("sale_date"),
         "category_id",
@@ -53,6 +55,7 @@ def monthly_category_growth(daily: DataFrame) -> DataFrame:
     revenue was 0 (only free products): growth from nothing has no size. The latest month is
     the month to date: its growth compares part of a month with a whole one.
     """
+
     category = ["category_id", "category_code", "category_l1"]
     monthly = daily.groupBy(
         F.trunc("sale_date", "month").alias("month"),
@@ -84,6 +87,7 @@ def ranked(totals: DataFrame, within: list[str], top: int) -> DataFrame:
     more than `top` rows) instead of leaving one out by an arbitrary order. Not
     `dense_rank` (1, 2, 2, 3): it would let more than `top` rows above the cut.
     """
+
     order = Window.partitionBy(*within).orderBy(F.desc("revenue"))
     return totals.withColumn("rank", F.rank().over(order)).filter(F.col("rank") <= top)
 
@@ -98,6 +102,7 @@ def top_products(purchases: DataFrame, top: int = 10) -> DataFrame:
     last purchase in the month: a product is ranked once, in one department, even if a label
     changed during the month.
     """
+
     month = F.trunc("event_date", "month").alias("month")
     last = F.max(F.struct("event_time", "event_id", "category_code", "category_l1", "brand"))
     totals = (
@@ -128,6 +133,7 @@ def top_customers(purchases: DataFrame, top: int = 100) -> DataFrame:
     purchases, revenue, distinct products bought and `rank` (see `ranked`: ties share a
     place). The customer is the salted hash silver keeps: who it is stays out of gold too.
     """
+
     totals = purchases.groupBy(F.trunc("event_date", "month").alias("month"), "user_hash").agg(
         F.count("*").alias("purchases"),
         F.sum("price").alias("revenue"),

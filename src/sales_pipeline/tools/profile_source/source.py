@@ -32,6 +32,7 @@ def read_rees46(spark: SparkSession, path: str) -> DataFrame:
     gzip can't be split: each file is read by one task on one core, so a job that queries
     the result more than once should cache it (see __main__.py).
     """
+
     return (
         spark.read.schema(REES46_CSV_SCHEMA)
         .option("header", True)

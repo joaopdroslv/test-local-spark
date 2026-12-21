@@ -12,4 +12,5 @@ def first_day(days: int) -> date:
 
     In UTC, like the tables' days (the session time zone is UTC: build_spark).
     """
+
     return datetime.now(UTC).date() - timedelta(days=days - 1)

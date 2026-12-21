@@ -29,6 +29,7 @@ RULES = {rule[0]: rule[1:] for rule in CATEGORY_RULES}
 
 
 def test_category_rules_are_consistent():
+
     prefixes = [rule[0] for rule in CATEGORY_RULES]
     assert "" in prefixes  # the fallback every category matches
     assert len(prefixes) == len(set(prefixes))
@@ -39,6 +40,7 @@ def test_category_rules_are_consistent():
 
 
 def test_product_catalog_keeps_the_first_category_and_the_most_frequent_brand(spark):
+
     oct1, oct2, dec = datetime(2019, 10, 1), datetime(2019, 10, 2), datetime(2019, 12, 5)
     events = spark.createDataFrame(
         [
@@ -72,6 +74,7 @@ def test_product_catalog_keeps_the_first_category_and_the_most_frequent_brand(sp
 
 
 def test_categories_take_the_most_specific_rule(spark):
+
     catalog = spark.createDataFrame(
         [
             (1, 1, "appliances.kitchen.refrigerators", None, Decimal("500.00")),
@@ -86,6 +89,7 @@ def test_categories_take_the_most_specific_rule(spark):
     result = categories(catalog).orderBy("category_id")
 
     def row(category_id, code, department, rule):
+
         return (category_id, code, department, *RULES[rule])
 
     expected = spark.createDataFrame(
@@ -114,6 +118,7 @@ def test_categories_take_the_most_specific_rule(spark):
 
 @pytest.fixture
 def erp_products(spark):
+
     catalog = spark.createDataFrame(
         [
             (1, 1, "electronics.smartphone", "acme", Decimal("200.00")),
@@ -131,6 +136,7 @@ def erp_products(spark):
 
 
 def test_products_draw_cost_and_weight_inside_their_category_ranges(erp_products):
+
     rows, ranges, prices = erp_products
 
     for p in rows:
@@ -151,6 +157,7 @@ def test_products_draw_cost_and_weight_inside_their_category_ranges(erp_products
 
 
 def test_products_get_their_supplier_from_the_brand(erp_products):
+
     rows, _, _ = erp_products
     by_id = {p.product_id: p for p in rows}
 
@@ -159,6 +166,7 @@ def test_products_get_their_supplier_from_the_brand(erp_products):
 
 
 def test_products_are_deterministic(spark, erp_products):
+
     rows, _, _ = erp_products
     catalog = spark.createDataFrame(
         [(3, 2, "furniture.living_room.sofa", None, Decimal("900.00"))], CATALOG_DDL
@@ -171,6 +179,7 @@ def test_products_are_deterministic(spark, erp_products):
 
 
 def test_suppliers_have_unique_ids_and_names(spark):
+
     rows = suppliers(spark).collect()
 
     assert [r.supplier_id for r in rows] == list(range(1, SUPPLIER_COUNT + 1))
@@ -178,6 +187,7 @@ def test_suppliers_have_unique_ids_and_names(spark):
 
 
 def test_shipping_rates_cover_every_weight_without_gaps(spark):
+
     rows = shipping_rates(spark).orderBy("min_kg").collect()
 
     assert rows[0].min_kg == 0

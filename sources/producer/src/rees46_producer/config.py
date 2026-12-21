@@ -21,11 +21,13 @@ ENV_PREFIX = "PRODUCER_"
 
 
 def _env(name: str, default: str) -> str:
+
     return os.environ.get(ENV_PREFIX + name, default)
 
 
 @dataclass(frozen=True)
 class Settings:
+
     source_dir: str
     state_path: str
     speedup: float
@@ -39,6 +41,7 @@ class Settings:
 
 def load_settings() -> Settings:
     """Read the settings from the environment (when the producer starts, not at import)."""
+
     return Settings(
         source_dir=_env(name="SOURCE_DIR", default="data/source/rees46"),
         state_path=_env(name="STATE_PATH", default="data/producer/state.json"),

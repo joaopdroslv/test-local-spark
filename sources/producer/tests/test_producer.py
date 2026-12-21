@@ -39,12 +39,14 @@ REPLAY_START = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
 
 def write_month(folder, name, *rows):
     """A source file: the header, then one line per row (partial dicts over DEFAULT_ROW)."""
+
     lines = [",".join(DEFAULT_ROW)] + [",".join((DEFAULT_ROW | row).values()) for row in rows]
     (folder / name).write_bytes(gzip.compress(("\n".join(lines) + "\n").encode("utf-8")))
 
 
 def rows_at(*seconds):
     """Source rows of one file, `seconds` after SOURCE_START each."""
+
     return iter(
         SourceRow("2019-Oct.csv.gz", line, SOURCE_START + timedelta(seconds=s), DEFAULT_ROW)
         for line, s in enumerate(seconds, start=1)
@@ -52,6 +54,7 @@ def rows_at(*seconds):
 
 
 def decode(body):
+
     return [json.loads(line) for line in gzip.decompress(body).decode("utf-8").splitlines()]
 
 
@@ -59,13 +62,16 @@ class FakeClock:
     """Time moves only when the producer waits; after `ticks` waits it asks it to stop."""
 
     def __init__(self, ticks=100):
+
         self.now = REPLAY_START
         self.ticks = ticks
 
     def __call__(self):
+
         return self.now
 
     def wait(self, seconds):
+
         if self.ticks == 0:
             return True
         self.ticks -= 1
@@ -74,6 +80,7 @@ class FakeClock:
 
 
 def test_source_files_in_calendar_order(tmp_path):
+
     for name in ("2019-Dec.csv.gz", "2019-Oct.csv.gz", "2019-Nov.csv.gz", "2020-Jan.csv.gz.part"):
         (tmp_path / name).touch()
 
@@ -85,6 +92,7 @@ def test_source_files_in_calendar_order(tmp_path):
 
 
 def test_read_source_numbers_the_lines_of_each_file(tmp_path):
+
     write_month(tmp_path, "2019-Nov.csv.gz", {"event_time": "2019-11-01 00:00:00 UTC"})
     write_month(tmp_path, "2019-Oct.csv.gz", {}, {"event_time": "2019-10-01 00:00:04 UTC"})
 
@@ -107,6 +115,7 @@ def test_read_source_numbers_the_lines_of_each_file(tmp_path):
     ],
 )
 def test_read_source_resumes_after_the_position(tmp_path, file, line, expected):
+
     write_month(tmp_path, "2019-Oct.csv.gz", {}, {})
     write_month(tmp_path, "2019-Nov.csv.gz", {}, {})
 
@@ -116,6 +125,7 @@ def test_read_source_resumes_after_the_position(tmp_path, file, line, expected):
 
 
 def test_read_source_rejects_a_position_in_a_missing_file(tmp_path):
+
     write_month(tmp_path, "2019-Oct.csv.gz", {})
 
     with pytest.raises(FileNotFoundError, match="2019-Sep.csv.gz"):
@@ -123,6 +133,7 @@ def test_read_source_rejects_a_position_in_a_missing_file(tmp_path):
 
 
 def test_read_source_fails_without_source_files(tmp_path):
+
     (tmp_path / "2019-Oct.csv.gz.part").touch()  # a download in progress doesn't count
 
     with pytest.raises(FileNotFoundError, match="download them first"):
@@ -130,6 +141,7 @@ def test_read_source_fails_without_source_files(tmp_path):
 
 
 def test_to_event_follows_the_contract():
+
     fields = DEFAULT_ROW | {"category_code": "", "brand": "", "price": "130.70", "user_session": ""}
     row = SourceRow("2019-Oct.csv.gz", 17, SOURCE_START, fields)
 
@@ -156,6 +168,7 @@ def test_to_event_follows_the_contract():
 
 
 def test_batch_key_follows_the_arrival_time():
+
     sent_at = datetime(2026, 12, 10, 5, 7, 9, 999_000, tzinfo=UTC)
 
     assert batch_key(sent_at=sent_at, number=42) == (
@@ -164,6 +177,7 @@ def test_batch_key_follows_the_arrival_time():
 
 
 def test_replay_sends_the_rows_that_are_due_at_each_flush():
+
     sent, saved = {}, []
     clock = FakeClock()
 
@@ -208,10 +222,12 @@ def test_replay_sends_the_rows_that_are_due_at_each_flush():
 
 
 def test_a_failed_upload_keeps_the_position():
+
     saved = []
     clock = FakeClock()
 
     def failing_sink(key, body):
+
         raise ConnectionError("the lake is down")
 
     with pytest.raises(ConnectionError):
@@ -230,6 +246,7 @@ def test_a_failed_upload_keeps_the_position():
 
 
 def test_replay_stops_when_asked():
+
     sent, saved = {}, []
     clock = FakeClock(ticks=1)
 
@@ -249,10 +266,12 @@ def test_replay_stops_when_asked():
 
 
 def test_the_upload_time_counts_toward_the_interval():
+
     sent = {}
     clock = FakeClock()
 
     def slow_sink(key, body):
+
         sent[key] = body
         clock.now += timedelta(seconds=40)  # every upload takes 40 s
 
@@ -273,10 +292,12 @@ def test_the_upload_time_counts_toward_the_interval():
 
 
 def test_every_event_of_a_batch_carries_the_flush_time():
+
     sent = {}
     clock = FakeClock()
 
     def slow_rows():  # reading the source takes time too
+
         for row in rows_at(0, 1, 2):
             clock.now += timedelta(milliseconds=300)
             yield row
@@ -298,6 +319,7 @@ def test_every_event_of_a_batch_carries_the_flush_time():
 
 
 def test_replay_of_nothing_sends_nothing():
+
     sent, saved = {}, []
     clock = FakeClock()
 
@@ -317,6 +339,7 @@ def test_replay_of_nothing_sends_nothing():
 
 
 def test_a_restart_continues_from_the_saved_position(tmp_path):
+
     source, state = tmp_path / "source", tmp_path / "state" / "position.json"
     source.mkdir()
     write_month(source, "2019-Oct.csv.gz", {}, {"event_time": "2019-10-01 00:02:00 UTC"})
@@ -343,6 +366,7 @@ def test_a_restart_continues_from_the_saved_position(tmp_path):
 
 
 def test_position_file_round_trip(tmp_path):
+
     path = tmp_path / "producer" / "state.json"
     assert load_position(path) == Position()
 

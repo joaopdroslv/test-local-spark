@@ -11,6 +11,7 @@ NOW = datetime(2026, 12, 11, 10, 2, 30, tzinfo=UTC)
 
 
 def test_each_job_runs_at_startup_then_on_its_cron_without_overlapping():
+
     scheduled = build_scheduler({"bronze.erp": "0 3 * * *", "bronze.events": "*/5 * * * *"})
 
     # The next fire time after NOW, per job: the cron expressions, read in UTC
@@ -28,9 +29,11 @@ def test_each_job_runs_at_startup_then_on_its_cron_without_overlapping():
 
 
 def test_by_default_it_schedules_the_jobs_of_jobs_py():
+
     assert [job.id for job in build_scheduler().get_jobs()] == list(scheduled_jobs)
 
 
 def test_a_wrong_cron_expression_fails_at_startup():
+
     with pytest.raises(ValueError):
         build_scheduler({"bronze.events": "every 5 minutes"})

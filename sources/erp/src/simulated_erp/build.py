@@ -42,6 +42,7 @@ SOURCE_SCHEMA = (
 
 def read_events(spark: SparkSession, path: str) -> DataFrame:
     """The REES46 .csv.gz files under `path`, typed (`event_time` is `... HH:mm:ss UTC`)."""
+
     return (
         spark.read.schema(SOURCE_SCHEMA)
         .option("header", True)
@@ -55,6 +56,7 @@ def read_events(spark: SparkSession, path: str) -> DataFrame:
 
 def build_spark() -> SparkSession:
     """A local session with the SQLite JDBC driver (ERP_JDBC_JARS, a glob, overrides it)."""
+
     pattern = os.environ.get("ERP_JDBC_JARS", DEFAULT_JDBC_JARS)
     jars = sorted(glob.glob(pattern))
     if not jars:
@@ -71,6 +73,7 @@ def build_spark() -> SparkSession:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--input", default="data/source/rees46", help="folder with the .csv.gz files"
@@ -82,6 +85,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,

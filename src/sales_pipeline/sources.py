@@ -25,6 +25,7 @@ def read_erp_table(spark: SparkSession, db_path: str, table: str) -> DataFrame:
 
     The connection is read-only (ERP_JDBC_PROPERTIES): a bug here can't change the ERP.
     """
+
     url = f"jdbc:sqlite:{db_path}"
     properties = dict(ERP_JDBC_PROPERTIES)
     if table in ERP_BIGINT_COLUMNS:

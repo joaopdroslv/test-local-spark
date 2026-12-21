@@ -48,6 +48,7 @@ def run_job(name: str) -> int:
     and each gets its own Spark session, stopped when it ends. Its output (its logs,
     Spark's) goes straight to the scheduler's stdout / stderr, i.e. `docker compose logs`.
     """
+
     logger.info("%s: started", name)
     start = time.monotonic()
     result = subprocess.run([sys.executable, "-m", f"sales_pipeline.jobs.{name}"], check=False)

@@ -20,6 +20,7 @@ JOBS = [top_products, top_customers]
 
 
 def purchase(event_id: str, day: date) -> tuple:
+
     fields = {"event_id": event_id, "event_time": datetime(day.year, day.month, day.day, 12)}
     fields |= {"product_id": 1, "price": Decimal("1.00"), "user_hash": "u", "event_date": day}
     return tuple(fields.get(name) for name in PURCHASES_COLUMNS)  # the others null
@@ -27,6 +28,7 @@ def purchase(event_id: str, day: date) -> tuple:
 
 @pytest.mark.parametrize("job", JOBS, ids=lambda job: job.__name__.rsplit(".", 1)[-1])
 def test_purchases_of_months_reads_whole_months(spark, tmp_path, job):
+
     source = str(tmp_path / "purchases")
     days = [date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 17), date(2026, 12, 18)]
     spark.createDataFrame(
@@ -41,6 +43,7 @@ def test_purchases_of_months_reads_whole_months(spark, tmp_path, job):
 
 @pytest.mark.parametrize("job", JOBS, ids=lambda job: job.__name__.rsplit(".", 1)[-1])
 def test_purchases_of_months_without_purchases_is_none(spark, tmp_path, job):
+
     source = str(tmp_path / "purchases")
     assert job.purchases_of_months(spark, source, first_day=date(2026, 12, 9)) is None
     spark.createDataFrame([], PURCHASES_DDL).write.partitionBy("event_date").parquet(source)

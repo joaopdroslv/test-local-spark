@@ -33,6 +33,7 @@ def to_bronze(lines: DataFrame, ingested_at: Column) -> DataFrame:
     `lines`: the landing files read as text: `value` (one line), `date` and `hour` (Spark's
     partition discovery of the `date=` / `hour=` folders) and `_source_file`.
     """
+
     parsed = F.from_json(
         "value",
         _PARSE_SCHEMA,

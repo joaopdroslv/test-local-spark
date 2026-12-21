@@ -6,6 +6,7 @@ from simulated_erp import database as erp
 
 
 def table_names(path) -> list[str]:
+
     conn = sqlite3.connect(path)
     try:
         rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid")
@@ -15,6 +16,7 @@ def table_names(path) -> list[str]:
 
 
 def test_create_database_creates_every_table_in_foreign_key_order(tmp_path):
+
     db = tmp_path / "erp" / "erp.db"  # the folder doesn't exist yet
 
     erp.create_database(str(db))
@@ -23,6 +25,7 @@ def test_create_database_creates_every_table_in_foreign_key_order(tmp_path):
 
 
 def test_create_database_replaces_a_previous_one(tmp_path):
+
     db = str(tmp_path / "erp.db")
     erp.create_database(db)
     conn = sqlite3.connect(db)
@@ -38,6 +41,7 @@ def test_create_database_replaces_a_previous_one(tmp_path):
 
 
 def test_foreign_key_violations_finds_products_without_parent(tmp_path):
+
     db = str(tmp_path / "erp.db")
     erp.create_database(db)
     conn = sqlite3.connect(db)  # foreign keys not enforced: like Spark's JDBC connections
@@ -54,4 +58,5 @@ def test_foreign_key_violations_finds_products_without_parent(tmp_path):
 
 
 def test_jdbc_url():
+
     assert erp.jdbc_url("data/source/erp/erp.db") == "jdbc:sqlite:data/source/erp/erp.db"

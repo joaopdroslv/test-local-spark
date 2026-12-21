@@ -231,6 +231,20 @@ Tooling notes:
 
 - **Keyword arguments in calls to our own functions**: a call that passes two or more arguments names every one of them (`lake.read_back(spark=spark, uri=target, schema=silver.schema, ...)`), so a call reads without opening the function and swapped arguments can't go unnoticed. A call with a single argument may stay positional (`first_day(args.days)`). Calls into libraries (PySpark, the standard library, boto3) are left as their docs write them. The `*args` of a function stay positional (Python can't name them), e.g. the rows of a test builder (`make_bronze({...}, {...})`).
 
+- **A blank line opens every function and class body**: after the `def` / `class` line (after the closing `):` when the signature spans several lines), or, when there is a docstring, the docstring stays glued to the header and the blank line comes after it. A class or function whose only statement is its docstring needs none. Black keeps these lines (checked with black 26.12) but doesn't add them: write them by hand.
+
+  ```python
+  def overwrite(df: DataFrame, uri: str) -> None:
+      """Write `df` as Parquet in one file, replacing the whole table at `uri`."""
+
+      df.coalesce(1).write.mode("overwrite").parquet(uri)
+
+
+  class Settings:
+
+      data_dir: str
+  ```
+
 ## Job conventions
 
 Every job in `src/sales_pipeline/jobs/` follows the same shape (see `jobs/silver/sessions.py`), and so does every tool in `tools/` (`tools/check_lake.py`):
@@ -575,3 +589,4 @@ Append one line per decision (date, what, why).
 - 2026-12-21: Row count reconciliation (6.9) in the two jobs where rows pass through one by one: `bronze.events` (landing lines read = bronze rows written) and `silver.events` (bronze rows read = quarantined + valid of older event days + valid of the window; those = silver events + duplicates). Not in sessions, purchases or gold: they aggregate or select, so their rows don't map one to one (reconciling measures, e.g. revenue in gold = revenue in silver purchases, would be another check). Each part counted on its own, so a lost or extra row shows as a difference (a valid row without an event time, a quarantine write missing rows); the duplicates are the only part counted as the difference, checked only for not being negative, because counting them on their own means deduplicating twice. A mismatch fails the job (`ReconciliationError`), like a duplicate key: it is a bug, not bad input. The rows read are counted with `DataFrame.observe` during the writes, not with `count()` afterwards: no second pass over gzipped landing, and the same rows the write saw while the producer keeps adding batches. What was written is counted by reading it back (what is stored). Found on the stack: with AQE, an empty write (the quarantine, usually empty) lost the observed counts and the job failed; `build_spark` now excludes `AQEPropagateEmptyRelation` for every job (no other effect on results; empty branches still run, over no rows). Verified on the stack: both jobs reconcile, and silver's numbers equal plain counts over the tables (63,498 bronze rows = 0 + 0 + 63,498; 63,462 silver events + 36 duplicates).
 - 2026-12-21: Keyword arguments in every call to our own functions with two or more arguments (2.12, a refactor; the maintainer's style). Done with an AST script over the repo (src, tests, scripts, sources): each positional argument of a call to a function defined in the repo got its parameter's name, 247 calls in 41 files; calls into libraries untouched, `*args` kept positional (Python can't name them). Not enforced in the signatures (a bare `*` would make the parameters keyword-only and Python would refuse positional calls): the convention is written in "Code conventions". Verified: a static check that every keyword names a parameter of the function called (the jobs' `main()` included, which tests don't call), no positional-only parameters, the 229 tests, and the 9 jobs plus `check_lake` run on the stack (exit 0).
 - 2026-12-21: Formatters back to **isort + black** (1.5, the maintainer's habit: `isort .`, then `black .`, before each commit), reversing 1.1's ruff-only setup; ruff stays as the linter only, without its import rule (`I`), so imports have one owner (isort, `profile = "black"` so it never fights black). `ruff format` dropped: close to black but not identical, and two formatters would keep undoing each other. On the code formatted by ruff until now, isort changed nothing and black changed 3 files (same AST as before). Run by hand, like the rest of the checks: pre-commit hooks stay a suggestion.
+- 2026-12-21: A blank line opens every function and class body, after the header or after the docstring, which stays glued to the header (1.6, the maintainer's style). Added by a script (AST for the definitions and docstrings, tokens for where a multi-line signature ends): 383 lines in 64 files, each file with the same AST. Black keeps such lines but never adds them, so the rule is in "Code conventions" and new code follows it by hand; no checker in the repo (supporting code kept minimal).

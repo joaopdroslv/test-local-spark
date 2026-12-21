@@ -25,6 +25,7 @@ def read_table(spark: SparkSession, uri: str) -> DataFrame | None:
 
     Spark checks the path when the DataFrame is created, not lazily: the None is known here.
     """
+
     try:
         return spark.read.parquet(uri)
     except AnalysisException as error:
@@ -46,6 +47,7 @@ def read_back(
 
     The schema is given because a write of no rows leaves no data files to read it from.
     """
+
     table = spark.read.schema(schema).parquet(uri)
     if column is None:
         return table
@@ -53,6 +55,7 @@ def read_back(
 
 
 def _filesystem(spark: SparkSession, uri: str):
+
     jvm = spark.sparkContext._jvm
     path = jvm.org.apache.hadoop.fs.Path(uri)
     return path, path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
@@ -60,6 +63,7 @@ def _filesystem(spark: SparkSession, uri: str):
 
 def list_files(spark: SparkSession, uri: str) -> list[str]:
     """URIs of the files under `uri`, recursively, sorted."""
+
     path, fs = _filesystem(spark=spark, uri=uri)
     files = []
     iterator = fs.listFiles(path, True)
@@ -70,6 +74,7 @@ def list_files(spark: SparkSession, uri: str) -> list[str]:
 
 def delete(spark: SparkSession, uri: str) -> bool:
     """Delete `uri` and everything under it. True if something was deleted."""
+
     path, fs = _filesystem(spark=spark, uri=uri)
     return bool(fs.delete(path, True))
 
@@ -82,6 +87,7 @@ def overwrite_partitions(df: DataFrame, uri: str, column: str) -> None:
     ("static"), mode("overwrite") would delete the whole table first. One file per
     partition: few files keep both S3 commits and later reads fast (TODO 6.8).
     """
+
     (
         df.repartition(column)
         .write.mode("overwrite")
@@ -100,4 +106,5 @@ def overwrite(df: DataFrame, uri: str) -> None:
     table `df` reads: Spark doesn't refuse, it deletes the table, then fails reading the
     files it just deleted, and the table is lost.
     """
+
     df.coalesce(1).write.mode("overwrite").parquet(uri)

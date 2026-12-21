@@ -6,6 +6,7 @@ from sales_pipeline.jobs import window
 
 
 def test_first_day_counts_today_in_utc():
+
     today = datetime.now(UTC).date()
 
     assert window.first_day(1) == today

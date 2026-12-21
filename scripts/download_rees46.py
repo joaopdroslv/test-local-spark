@@ -44,6 +44,7 @@ CHUNK_BYTES = 8 * 1024 * 1024
 
 
 def download(name: str, dest_dir: Path) -> None:
+
     size, sha256 = FILES[name]
     target = dest_dir / name
     if target.exists() and target.stat().st_size == size:
@@ -76,6 +77,7 @@ def download(name: str, dest_dir: Path) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("files", nargs="*", help=f"any of {', '.join(FILES)} (default: all)")
     parser.add_argument("--dest", help="target folder (default: <data_dir>/source/rees46)")
@@ -86,6 +88,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     configure_logging()
     settings = load_settings()

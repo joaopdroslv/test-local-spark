@@ -36,6 +36,7 @@ KEY = ["event_id"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--days",
@@ -56,6 +57,7 @@ def purchases_since(spark: SparkSession, source: str, first_day: date) -> DataFr
     Reads the events from the day before `first_day` on (a filter on the partition column:
     older days are never opened), so a purchase sees the start of a visit begun that day.
     """
+
     events = lake.read_table(spark=spark, uri=source)
     if events is None:
         return None
@@ -65,6 +67,7 @@ def purchases_since(spark: SparkSession, source: str, first_day: date) -> DataFr
 
 def log_summary(written: DataFrame) -> None:
     """One line per day written: purchases, revenue, and how many were carted first."""
+
     summary = written.groupBy("event_date").agg(
         F.count("*").alias("purchases"),
         F.sum("price").alias("revenue"),
@@ -75,6 +78,7 @@ def log_summary(written: DataFrame) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     configure_logging()
     settings = load_settings()

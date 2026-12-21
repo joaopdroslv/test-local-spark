@@ -34,6 +34,7 @@ def reconcile(
     With `dropped`, the rows a step removes on purpose (named by it) are the difference: the
     check is only that it isn't negative (no step here can add rows).
     """
+
     parts = dict(rows_out)
     if dropped is not None:
         parts[dropped] = rows_in - sum(rows_out.values())

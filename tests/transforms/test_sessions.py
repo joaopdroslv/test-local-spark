@@ -56,6 +56,7 @@ def make_events(spark):
     """Silver events from partial dicts over DEFAULT_EVENT, each with its own event_id."""
 
     def make(*overrides):
+
         rows = [
             tuple(
                 (DEFAULT_EVENT | {"event_id": f"2019-Oct:{n}"} | override)[name]
@@ -70,12 +71,14 @@ def make_events(spark):
 
 def session_id(user_hash, user_session, start):
     """The id a visit should get: sha256 of its user, session and start (microseconds)."""
+
     micros = (start - datetime(1970, 1, 1)) // timedelta(microseconds=1)
     return hashlib.sha256(f"{user_hash}|{user_session}|{micros}".encode()).hexdigest()
 
 
 def visit(start, end, **counts):
     """An expected visit of USER in SESSION (override user / session through counts)."""
+
     row = {
         "user_hash": USER,
         "user_session": SESSION,
@@ -98,6 +101,7 @@ def visit(start, end, **counts):
 
 
 def assert_sessions(spark, actual, *expected):
+
     rows = [tuple(row[name] for name in SESSIONS_COLUMNS) for row in expected]
     assert_df_equality(
         actual,
@@ -108,10 +112,12 @@ def assert_sessions(spark, actual, *expected):
 
 
 def at(minutes):
+
     return T0 + timedelta(minutes=minutes)
 
 
 def test_a_visit_counts_its_events_by_type(spark, make_events):
+
     events = make_events(
         {"event_time": at(0)},
         {"event_time": at(1), "event_type": "cart"},
@@ -139,18 +145,21 @@ def test_a_visit_counts_its_events_by_type(spark, make_events):
 
 
 def test_a_visit_without_purchases_made_zero(spark, make_events):
+
     events = make_events({"event_time": at(0)}, {"event_time": at(2), "event_type": "cart"})
 
     assert_sessions(spark, to_sessions(events), visit(start=at(0), end=at(2), events=2, carts=1))
 
 
 def test_thirty_minutes_without_an_event_do_not_end_a_visit(spark, make_events):
+
     events = make_events({"event_time": at(0)}, {"event_time": at(30)})
 
     assert_sessions(spark, to_sessions(events), visit(start=at(0), end=at(30), events=2, views=2))
 
 
 def test_more_than_thirty_minutes_without_an_event_start_a_new_visit(spark, make_events):
+
     # Counted from the previous event, not from the start of the visit
     later = at(29 + 30) + timedelta(milliseconds=1)
     events = make_events(
@@ -171,6 +180,7 @@ def test_more_than_thirty_minutes_without_an_event_start_a_new_visit(spark, make
 
 
 def test_each_user_and_each_session_has_its_own_visits(spark, make_events):
+
     other_user = "b2" * 32
     other_session = "0d4e6b2a-0000-4000-8000-000000000000"
     # Another user's event and another session's, in a 40-minute gap of the first visit: they
@@ -193,12 +203,14 @@ def test_each_user_and_each_session_has_its_own_visits(spark, make_events):
 
 
 def test_events_without_a_session_belong_to_no_visit(spark, make_events):
+
     events = make_events({"event_time": at(0)}, {"event_time": at(1), "user_session": None})
 
     assert_sessions(spark, to_sessions(events), visit(start=at(0), end=at(0)))
 
 
 def test_a_visit_belongs_to_the_day_it_started(spark, make_events):
+
     before_midnight = datetime(2026, 12, 10, 23, 50)
     after_midnight = datetime(2026, 12, 11, 0, 10)
     events = make_events(
@@ -214,6 +226,7 @@ def test_a_visit_belongs_to_the_day_it_started(spark, make_events):
 
 
 def test_a_visit_gets_the_same_id_without_the_earlier_visits_of_its_session(spark, make_events):
+
     # A run that reads only recent days may miss a session's first visits
     first = {"event_time": at(0)}
     second = [{"event_time": at(60)}, {"event_time": at(61), "event_type": "cart"}]

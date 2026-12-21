@@ -13,6 +13,7 @@ BIG = 2053013555631882655
 
 @pytest.fixture
 def erp_db(tmp_path):
+
     path = tmp_path / "erp.db"
     conn = sqlite3.connect(path)
     conn.executescript("""
@@ -32,6 +33,7 @@ def erp_db(tmp_path):
 
 
 def test_bigint_ids_are_read_as_bigint(spark, erp_db):
+
     products = read_erp_table(spark=spark, db_path=erp_db, table="products")
 
     assert products.schema.simpleString() == (
@@ -41,6 +43,7 @@ def test_bigint_ids_are_read_as_bigint(spark, erp_db):
 
 
 def test_products_are_read_in_parallel_without_losing_rows(spark, erp_db):
+
     products = read_erp_table(spark=spark, db_path=erp_db, table="products")
 
     assert products.rdd.getNumPartitions() == 4
@@ -49,6 +52,7 @@ def test_products_are_read_in_parallel_without_losing_rows(spark, erp_db):
 
 
 def test_small_tables_are_read_in_one_go(spark, erp_db):
+
     suppliers = read_erp_table(spark=spark, db_path=erp_db, table="suppliers")
 
     assert suppliers.rdd.getNumPartitions() == 1
@@ -61,6 +65,7 @@ def test_small_tables_are_read_in_one_go(spark, erp_db):
 
 
 def test_the_erp_is_opened_read_only(spark, erp_db):
+
     rows = spark.createDataFrame([(2, "Other")], "supplier_id int, name string")
 
     with pytest.raises(Exception, match="SQLITE_READONLY"):
@@ -72,6 +77,7 @@ def test_the_erp_is_opened_read_only(spark, erp_db):
 
 
 def test_an_empty_table_is_read_without_bounds(spark, tmp_path):
+
     path = tmp_path / "empty.db"
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE products (product_id BIGINT PRIMARY KEY, category_id BIGINT)")

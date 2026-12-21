@@ -54,6 +54,7 @@ def event_rules() -> list[tuple[str, Column]]:
 
     A function, not a constant: building a Column needs a running Spark session.
     """
+
     raw_price = F.regexp_extract("_raw", _RAW_PRICE, 1)
     return [
         *[(f"missing_{name}", F.col(name).isNull()) for name in REQUIRED_FIELDS],
@@ -67,6 +68,7 @@ def event_rules() -> list[tuple[str, Column]]:
 
 def failures() -> Column:
     """The names of the rules a bronze event row breaks (an array; empty: the row is valid)."""
+
     # when() without otherwise() is null when its condition is false or null; array_compact
     # drops the nulls
     broken = F.array_compact(F.array(*[F.when(rule, name) for name, rule in event_rules()]))
@@ -75,23 +77,27 @@ def failures() -> Column:
 
 def is_valid() -> Column:
     """True when a bronze event row breaks no rule: the rows silver keeps."""
+
     return F.size(failures()) == 0
 
 
 def with_failures(bronze: DataFrame) -> DataFrame:
     """Bronze event rows + `_failures` (array of rule names; empty: the row is valid)."""
+
     return bronze.withColumn("_failures", failures())
 
 
 def to_quarantine(bronze: DataFrame) -> DataFrame:
     """The bronze event rows that break a rule: every bronze column (the raw line, where it
     came from) + `_failures`. Exactly the rows silver leaves out before deduplicating."""
+
     return with_failures(bronze).filter(F.size("_failures") > 0)
 
 
 def failure_counts(checked: DataFrame) -> DataFrame:
     """How many rows break each rule (`rule`, `rows`), by rule name; a row counts once per
     rule it breaks. `checked`: rows from `with_failures`."""
+
     return (
         checked.select(F.explode("_failures").alias("rule"))
         .groupBy("rule")
@@ -108,6 +114,7 @@ def duplicate_keys(table: DataFrame, key: list[str]) -> DataFrame:
     """The values of `key` found in more than one row of `table`: the key's columns + `rows`,
     by key. A null is a value like any other (two rows with a null key share it), as in
     groupBy."""
+
     return (
         table.groupBy(*key).agg(F.count("*").alias("rows")).filter(F.col("rows") > 1).orderBy(*key)
     )
@@ -119,6 +126,7 @@ def check_unique(table: DataFrame, key: list[str], name: str) -> None:
 
     `name` says which table, in the messages; the error shows the first duplicates.
     """
+
     duplicates = duplicate_keys(table=table, key=key)
     first = duplicates.limit(5).collect()  # a few rows
     if first:

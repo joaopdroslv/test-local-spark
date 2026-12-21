@@ -13,6 +13,7 @@ from sales_pipeline.orchestration import jobs
 
 @pytest.mark.parametrize("name", list(jobs.scheduled_jobs))
 def test_every_scheduled_job_is_a_job_module_with_a_valid_cron(name):
+
     module = importlib.import_module(f"sales_pipeline.jobs.{name}")
 
     assert callable(module.main)
@@ -20,9 +21,11 @@ def test_every_scheduled_job_is_a_job_module_with_a_valid_cron(name):
 
 
 def test_run_job_runs_the_job_module_and_returns_its_exit_code(monkeypatch, caplog):
+
     calls = []
 
     def fake_run(command, check):
+
         calls.append(command)
         return subprocess.CompletedProcess(command, returncode=3)
 

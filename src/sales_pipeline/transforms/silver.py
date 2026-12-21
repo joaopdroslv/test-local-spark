@@ -47,12 +47,14 @@ def keep_first(df: DataFrame, key: list[str], order: list[str | Column]) -> Data
     partitions; the window's order makes the choice deterministic (same input, same rows
     kept, run after run). Rows with nulls in `key` are grouped together, like in groupBy.
     """
+
     window = Window.partitionBy(*key).orderBy(*order)
     return df.withColumn("_row", F.row_number().over(window)).filter("_row = 1").drop("_row")
 
 
 def to_silver_events(bronze: DataFrame) -> DataFrame:
     """Bronze event rows -> silver events (no particular order)."""
+
     valid = with_failures(bronze).filter(F.size("_failures") == 0)
     # Re-sent: the copies share the event_id; keep the first delivered
     once = keep_first(df=valid, key=["event_id"], order=["sent_at", "_source_file"])
@@ -74,6 +76,7 @@ CATEGORY_LEVELS = 4
 
 def clean_text(text: Column) -> Column:
     """Trimmed and lowercase; null when nothing is left (`" "` and `""` mean unknown too)."""
+
     return F.nullif(F.lower(F.trim(text)), F.lit(""))
 
 
@@ -88,6 +91,7 @@ def enrich_events(
     event's own category. The salt is a secret (Settings.user_hash_salt); note that, as a
     literal, it shows in the query plan (`explain()`, the Spark UI's SQL tab).
     """
+
     master = products.select("product_id", F.col("category_id").alias("_erp_category_id")).join(
         categories.select(
             F.col("category_id").alias("_erp_category_id"),

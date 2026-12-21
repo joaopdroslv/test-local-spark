@@ -28,10 +28,12 @@ PRICE_QUANTILES = (0.01, 0.25, 0.5, 0.75, 0.99, 0.999)
 
 
 def _event_time(raw_column: str) -> Column:
+
     return F.try_to_timestamp(F.col(raw_column), F.lit(EVENT_TIME_FORMAT))
 
 
 def _long(raw_column: str) -> Column:
+
     return F.col(raw_column).try_cast("long")
 
 
@@ -51,6 +53,7 @@ VALID: dict[str, Callable[[], Column]] = {
 
 def parse_events(raw: DataFrame) -> DataFrame:
     """Typed columns: event_time timestamp, ids long, price decimal(10,2); invalid -> null."""
+
     return raw.withColumns(
         {
             "event_time": _event_time("event_time"),
@@ -64,6 +67,7 @@ def parse_events(raw: DataFrame) -> DataFrame:
 
 def file_summary(events: DataFrame) -> DataFrame:
     """One row per file: rows, rows per event type, first and last event_time."""
+
     return (
         events.groupBy("file")
         .agg(
@@ -86,6 +90,7 @@ def time_order(events: DataFrame) -> DataFrame:
     all rows of a file in a single task. Grouping by second first shrinks a month to ~2.6M
     rows (first and last row_id of each second), and only those go through the window.
     """
+
     earlier_seconds = (
         Window.partitionBy("file").orderBy("event_time").rowsBetween(Window.unboundedPreceding, -1)
     )
@@ -110,6 +115,7 @@ def column_profile(raw: DataFrame) -> DataFrame:
     approx_count_distinct (HyperLogLog, ~5% max error by default, much less in practice)
     needs one small sketch per column instead of shuffling every distinct value.
     """
+
     stats = [
         F.struct(
             F.lit(name).alias("column"),
@@ -135,6 +141,7 @@ def duplicate_rows(raw: DataFrame) -> DataFrame:
     - `extra_copies`: rows a deduplication would remove;
     - `max_copies`: the most times a single row appears.
     """
+
     copies = raw.groupBy(*REES46_COLUMNS).count().where(F.col("count") > 1)
     return copies.agg(
         F.count("*").alias("rows_with_copies"),
@@ -145,6 +152,7 @@ def duplicate_rows(raw: DataFrame) -> DataFrame:
 
 def price_stats(events: DataFrame) -> DataFrame:
     """Price distribution per event type: zeros, min, approx. quantiles, max."""
+
     quantiles = F.percentile_approx("price", list(PRICE_QUANTILES))
     return (
         events.groupBy("event_type")
@@ -171,6 +179,7 @@ def price_stats(events: DataFrame) -> DataFrame:
 
 def top_values(events: DataFrame, column: str, n: int = 10) -> DataFrame:
     """The n values of a column with the most events, and their share of all events (skew)."""
+
     total = events.agg(F.count("*").alias("total"))
     return (
         events.groupBy(column)

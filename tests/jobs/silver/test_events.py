@@ -37,6 +37,7 @@ ROWS_DDL = "event_id string, event_time timestamp, _landing_date date"
 
 
 def test_read_bronze_reads_every_row_of_the_recent_arrival_days(spark, tmp_path):
+
     source = str(tmp_path / "events")
     spark.createDataFrame(ROWS, ROWS_DDL).write.partitionBy("_landing_date").parquet(source)
 
@@ -52,6 +53,7 @@ def test_read_bronze_reads_every_row_of_the_recent_arrival_days(spark, tmp_path)
 
 
 def test_events_since_keeps_the_events_of_the_recent_days(spark):
+
     bronze = spark.createDataFrame(ROWS, ROWS_DDL)
 
     events = events_since(bronze=bronze, first_day=date(2026, 12, 9))
@@ -61,6 +63,7 @@ def test_events_since_keeps_the_events_of_the_recent_days(spark):
 
 
 def test_read_bronze_of_an_empty_bronze_is_none(spark, tmp_path):
+
     assert (
         read_bronze(spark=spark, source=str(tmp_path / "events"), first_day=date(2026, 12, 9))
         is None
@@ -68,6 +71,7 @@ def test_read_bronze_of_an_empty_bronze_is_none(spark, tmp_path):
 
 
 def test_read_latest_snapshot_reads_only_the_latest_day(spark, tmp_path):
+
     source = str(tmp_path / "products")
     spark.createDataFrame(
         [(1, 10, date(2026, 12, 9)), (1, 11, date(2026, 12, 10)), (2, 20, date(2026, 12, 10))],
@@ -83,11 +87,13 @@ def test_read_latest_snapshot_reads_only_the_latest_day(spark, tmp_path):
 
 
 def test_read_latest_snapshot_without_any_fails(spark, tmp_path):
+
     with pytest.raises(FileNotFoundError, match="run the bronze.erp job first"):
         read_latest_snapshot(spark=spark, source=str(tmp_path / "products"))
 
 
 def test_read_bronze_of_a_bronze_without_data_files_is_none(spark, tmp_path):
+
     # What a first bronze run with no landing lines in its window leaves: only _SUCCESS
     source = str(tmp_path / "events")
     spark.createDataFrame([], ROWS_DDL).write.partitionBy("_landing_date").parquet(source)
@@ -125,9 +131,11 @@ VALID_ROW = {
 @pytest.fixture
 def make_arrivals(spark):
     """Bronze rows of the arrival days read, from partial dicts over VALID_ROW."""
+
     fields = [field.split()[0] for field in BRONZE_DDL.split(", ")]
 
     def make(*overrides):
+
         rows = [tuple((VALID_ROW | override)[name] for name in fields) for override in overrides]
         return spark.createDataFrame(rows, BRONZE_DDL)
 
@@ -137,6 +145,7 @@ def make_arrivals(spark):
 @pytest.fixture
 def arrivals(make_arrivals):
     """Bronze rows of the arrival days read, one of each kind the reconciliation counts."""
+
     late_time = datetime(2026, 12, 8, 23, 59)
     return make_arrivals(
         {},  # valid, of the window: silver
@@ -155,6 +164,7 @@ def arrivals(make_arrivals):
 def write_like_the_job(spark, tmp_path, arrivals, first_day):
     """What main() does with the arrivals, without the ERP: the two writes, counted, then
     read back."""
+
     counted, events_seen = counted_events(events_since(bronze=arrivals, first_day=first_day))
     silver = to_silver_events(counted)
     lake.overwrite_partitions(df=silver, uri=str(tmp_path / "silver"), column="event_date")
@@ -181,6 +191,7 @@ def write_like_the_job(spark, tmp_path, arrivals, first_day):
 
 
 def test_the_counts_are_those_of_the_rows_the_writes_read(spark, tmp_path, arrivals):
+
     arrivals_seen, events_seen, written, quarantined = write_like_the_job(
         spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
@@ -191,6 +202,7 @@ def test_the_counts_are_those_of_the_rows_the_writes_read(spark, tmp_path, arriv
 
 
 def test_the_rows_read_are_reconciled_with_the_rows_written(spark, tmp_path, arrivals, caplog):
+
     counts = write_like_the_job(
         spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
@@ -206,6 +218,7 @@ def test_the_rows_read_are_reconciled_with_the_rows_written(spark, tmp_path, arr
 
 
 def test_a_row_missing_from_the_quarantine_fails_the_reconciliation(spark, tmp_path, arrivals):
+
     arrivals_seen, events_seen, written, quarantined = write_like_the_job(
         spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
@@ -220,6 +233,7 @@ def test_a_row_missing_from_the_quarantine_fails_the_reconciliation(spark, tmp_p
 
 
 def test_rows_multiplied_in_silver_fail_the_reconciliation(spark, tmp_path, arrivals):
+
     arrivals_seen, events_seen, written, quarantined = write_like_the_job(
         spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
@@ -235,6 +249,7 @@ def test_rows_multiplied_in_silver_fail_the_reconciliation(spark, tmp_path, arri
 
 
 def test_the_counts_survive_an_empty_quarantine(spark, tmp_path, make_arrivals):
+
     # Every row valid, the usual case: the quarantine write has no rows. With Spark's
     # adaptive execution, an empty result replaced the query by an empty relation, and the
     # counts of the rows read with it (`get` failed: build_spark turns that rule off)

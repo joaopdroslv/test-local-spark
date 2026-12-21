@@ -21,6 +21,7 @@ def to_purchases(events: DataFrame) -> DataFrame:
     may have started the day before. A purchase without a `user_session` (none in the
     source) is kept, a sale all the same, with its visit's columns null.
     """
+
     tagged = with_visits(events)
     # This product's earlier events in the visit: every row before the current one
     earlier = (
@@ -31,6 +32,7 @@ def to_purchases(events: DataFrame) -> DataFrame:
     in_visit = F.col("session_id").isNotNull()
 
     def happened_before(event_type: str):
+
         # max of a boolean: was any earlier row of that type; null when there is no earlier
         # row (a first event), which is a plain "no"
         seen = F.coalesce(F.max(F.col("event_type") == event_type).over(earlier), F.lit(False))

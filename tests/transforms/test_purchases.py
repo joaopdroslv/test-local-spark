@@ -59,6 +59,7 @@ def make_events(spark):
     """Silver events from partial dicts over DEFAULT_EVENT, each with its own event_id."""
 
     def make(*overrides):
+
         rows = [
             tuple(
                 (DEFAULT_EVENT | {"event_id": f"2019-Oct:{n}"} | override)[name]
@@ -72,17 +73,20 @@ def make_events(spark):
 
 
 def at(minutes):
+
     return T0 + timedelta(minutes=minutes)
 
 
 def session_id(start):
     """The id of USER's visit of SESSION started at `start` (as transforms/sessions.py)."""
+
     micros = (start - datetime(1970, 1, 1)) // timedelta(microseconds=1)
     return hashlib.sha256(f"{USER}|{SESSION}|{micros}".encode()).hexdigest()
 
 
 def context(purchases):
     """(seconds_into_session, viewed_before, carted_before) of each purchase, by time."""
+
     return [
         (row.seconds_into_session, row.viewed_before, row.carted_before)
         for row in purchases.orderBy("event_time").collect()
@@ -90,6 +94,7 @@ def context(purchases):
 
 
 def test_a_purchase_gets_its_visit_and_what_led_to_it(spark, make_events):
+
     events = make_events(
         {"event_time": at(0)},
         {"event_time": at(1), "event_type": "cart"},
@@ -112,6 +117,7 @@ def test_a_purchase_gets_its_visit_and_what_led_to_it(spark, make_events):
 
 
 def test_the_session_id_is_the_one_of_the_sessions_table(make_events):
+
     events = make_events(
         {"event_time": at(0)},
         {"event_time": at(50), "event_type": "purchase"},  # a second visit
@@ -159,12 +165,14 @@ def test_the_session_id_is_the_one_of_the_sessions_table(make_events):
     ],
 )
 def test_only_the_same_product_earlier_in_the_visit_counts(make_events, before, expected):
+
     events = make_events(*before, {"event_time": at(2), "event_type": "purchase"})
 
     assert context(to_purchases(events)) == [expected]
 
 
 def test_only_purchases_are_kept(make_events):
+
     events = make_events(
         {"event_time": at(0)},
         {"event_time": at(1), "event_type": "cart"},
@@ -175,6 +183,7 @@ def test_only_purchases_are_kept(make_events):
 
 
 def test_a_purchase_without_a_session_is_kept_without_a_visit(make_events):
+
     events = make_events(
         {"event_time": at(0), "user_session": None},
         {"event_time": at(1), "event_type": "purchase", "user_session": None},

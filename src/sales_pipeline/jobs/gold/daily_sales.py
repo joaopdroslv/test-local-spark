@@ -35,6 +35,7 @@ KEY = ["sale_date", "category_id", "category_code", "category_l1", "brand"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--days",
@@ -56,6 +57,7 @@ def sales_since(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     one the purchases job wrote before the first purchase, without data files, whose schema
     plain Parquet can't tell (UNABLE_TO_INFER_SCHEMA).
     """
+
     purchases = lake.read_table(spark=spark, uri=source)
     if purchases is None:
         return None
@@ -64,6 +66,7 @@ def sales_since(spark: SparkSession, source: str, first_day: date) -> DataFrame 
 
 def log_summary(written: DataFrame) -> None:
     """One line per day written: rows, purchases, revenue."""
+
     summary = written.groupBy("sale_date").agg(
         F.count("*").alias("rows"),
         F.sum("purchases").alias("purchases"),
@@ -74,6 +77,7 @@ def log_summary(written: DataFrame) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     configure_logging()
     settings = load_settings()

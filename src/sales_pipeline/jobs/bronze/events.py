@@ -39,6 +39,7 @@ logger = logging.getLogger("sales_pipeline.jobs.bronze.events")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--days",
@@ -60,6 +61,7 @@ def read_landing(spark: SparkSession, source: str, first_day: date) -> DataFrame
     (partition pruning): older days are never opened. Not `lake.read_table`: text has no
     schema to infer, so only a missing path means nothing yet.
     """
+
     try:
         lines = spark.read.text(source)
     except AnalysisException as error:
@@ -77,12 +79,14 @@ def counted(lines: DataFrame) -> tuple[DataFrame, Observation]:
     Counted as the write reads them, not by reading landing again after it: that would cost
     a second pass over the gzipped files, and count the batches the producer sent meanwhile.
     """
+
     seen = Observation("landing_lines")
     return lines.observe(seen, F.count("*").alias("rows")), seen
 
 
 def log_summary(written: DataFrame) -> None:
     """One line per arrival day written: rows, corrupt ones, landing files."""
+
     summary = written.groupBy("_landing_date").agg(
         F.count("*").alias("rows"),
         F.count_if("_is_corrupt").alias("corrupt"),
@@ -93,6 +97,7 @@ def log_summary(written: DataFrame) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     configure_logging()
     settings = load_settings()

@@ -19,6 +19,9 @@ Roadmap to turn this project from "a notebook disguised as scripts" into a PySpa
 - [x] **1.5** (2026-12-21; the maintainer's habit) Formatters back to `isort` then `black` (dev dependencies, configured in `pyproject.toml`: line length 100, isort `profile = "black"`), run before each commit; ruff only lints, without its import rule (`I`). Reverses 1.1's formatting part
 
   Done: isort changed nothing (ruff's import order already matched), black reformatted 3 files, each with the same AST as before (formatting only); `ruff check` passes. Commands in `README.md` and `CLAUDE.md`
+- [x] **1.6** (2026-12-21; the maintainer's style) A blank line opens every function and class body: after the header, or after the docstring, which stays glued to the header
+
+  Done: a script inserted 383 blank lines in 64 files (the end of multi-line signatures found from the tokens, decorators and one-line bodies left alone); every file has the same AST as before, isort + black keep the lines, the 229 tests pass. The rule, with an example, in `CLAUDE.md` ("Code conventions")
 
 ## Step 2: Project structure
 

@@ -16,6 +16,7 @@ EVENTS_COLUMNS = [field.split()[0] for field in EVENTS_DDL.split(", ")]
 
 
 def test_purchases_since_rebuilds_the_window_with_whole_visits(spark, tmp_path):
+
     source = str(tmp_path / "events")
     rows = [
         # (event_id, event_time, event_type, user_session), all one user and one product
@@ -33,6 +34,7 @@ def test_purchases_since_rebuilds_the_window_with_whole_visits(spark, tmp_path):
     old_day = {"4": date(2026, 12, 7)}
 
     def event(n, time, kind, session):
+
         fields = {"event_id": n, "event_time": time, "event_type": kind, "product_id": 1}
         fields |= {"user_hash": "u", "user_session": session}
         fields["event_date"] = old_day.get(n, time.date())
@@ -53,6 +55,7 @@ def test_purchases_since_rebuilds_the_window_with_whole_visits(spark, tmp_path):
 
 
 def test_purchases_since_without_events_is_none(spark, tmp_path):
+
     assert (
         purchases_since(spark=spark, source=str(tmp_path / "events"), first_day=date(2026, 12, 9))
         is None
@@ -60,6 +63,7 @@ def test_purchases_since_without_events_is_none(spark, tmp_path):
 
 
 def test_purchases_since_a_table_written_without_events_is_none(spark, tmp_path):
+
     # What the events job leaves when its first run has no events: no data files, only _SUCCESS
     source = str(tmp_path / "events")
     spark.createDataFrame([], EVENTS_DDL).write.partitionBy("event_date").parquet(source)

@@ -60,6 +60,7 @@ class Position:
 
 @dataclass(frozen=True)
 class SourceRow:
+
     file: str  # 2019-Oct.csv.gz
     line: int  # 1 = the first data line (header excluded)
     time: datetime  # the source event_time
@@ -68,6 +69,7 @@ class SourceRow:
     @property
     def event_id(self) -> str:
         """`2019-Oct:17`: traceable to the source row, the same when re-sent."""
+
         return f"{self.file.removesuffix(SOURCE_SUFFIX)}:{self.line}"
 
 
@@ -76,6 +78,7 @@ def source_files(source_dir: Path) -> list[Path]:
 
     Only finished downloads: `*.csv.gz` leaves out a `*.csv.gz.part`.
     """
+
     return sorted(
         source_dir.glob(f"*{SOURCE_SUFFIX}"),
         key=lambda path: datetime.strptime(path.name.removesuffix(SOURCE_SUFFIX), "%Y-%b"),
@@ -84,11 +87,13 @@ def source_files(source_dir: Path) -> list[Path]:
 
 def parse_source_time(text: str) -> datetime:
     """`2019-10-01 00:00:04 UTC` (the source's only format, TODO 4.2) -> aware datetime."""
+
     return datetime.fromisoformat(text.removesuffix(" UTC")).replace(tzinfo=UTC)
 
 
 def read_source(source_dir: Path, start: Position) -> Iterator[SourceRow]:
     """The source rows after `start`, file after file, lazily (a month is ~6-9 GB of text)."""
+
     files = source_files(source_dir)
     if not files:
         # An error, not "nothing to replay": run before the download (or with a wrong mount),
@@ -116,11 +121,13 @@ def read_source(source_dir: Path, start: Position) -> Iterator[SourceRow]:
 
 def iso_ms(moment: datetime) -> str:
     """ISO-8601 UTC with milliseconds: `2026-12-10T15:39:51.250Z`."""
+
     return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def to_event(row: SourceRow, event_time: datetime, sent_at: datetime) -> dict:
     """A source row as a landing event (the "Fields" table of docs/data-contract.md)."""
+
     fields = row.fields
     return {
         "event_id": row.event_id,
@@ -143,12 +150,14 @@ def to_event(row: SourceRow, event_time: datetime, sent_at: datetime) -> dict:
 
 def encode_batch(events: list[dict]) -> bytes:
     """Gzipped JSON Lines, UTF-8. mtime=0: the same events always give the same bytes."""
+
     text = "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events)
     return gzip.compress(text.encode("utf-8"), mtime=0)
 
 
 def batch_key(sent_at: datetime, number: int) -> str:
     """Partitioned by arrival time: `events/date=.../hour=.../batch-<sent_at>-<number>`."""
+
     return (
         f"{EVENTS_PREFIX}/date={sent_at:%Y-%m-%d}/hour={sent_at:%H}/"
         f"batch-{sent_at:%Y%m%dT%H%M%SZ}-{number:06d}.jsonl.gz"
@@ -173,6 +182,7 @@ def replay(
     `(its time - the first row's time) / speedup` after it. A restart starts the clock again
     at the next row: the downtime is skipped, not caught up in a burst.
     """
+
     pending = next(rows, None)
     if pending is None:
         logger.info("Nothing left to replay")
@@ -220,6 +230,7 @@ def replay(
 
 
 def load_position(path: Path) -> Position:
+
     if not path.exists():
         return Position()
     return Position(**json.loads(path.read_text(encoding="utf-8")))
@@ -228,6 +239,7 @@ def load_position(path: Path) -> Position:
 def save_position(path: Path, position: Position) -> None:
     """Write a new file, then rename it over the old one (atomic): a crash leaves the old
     position or the new one, never half a file."""
+
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(asdict(position)), encoding="utf-8")
@@ -236,6 +248,7 @@ def save_position(path: Path, position: Position) -> None:
 
 def s3_sink(settings: Settings, bucket: str = LANDING_BUCKET) -> Sink:
     """One `PutObject` per batch: S3 shows an object whole or not at all (atomic batches)."""
+
     client = boto3.client(
         "s3",
         endpoint_url=settings.lake_endpoint,
@@ -247,12 +260,14 @@ def s3_sink(settings: Settings, bucket: str = LANDING_BUCKET) -> Sink:
     )
 
     def put(key: str, body: bytes) -> None:
+
         client.put_object(Bucket=bucket, Key=key, Body=body)
 
     return put
 
 
 def main() -> None:
+
     settings = load_settings()
     logging.basicConfig(
         level=settings.log_level,
@@ -265,6 +280,7 @@ def main() -> None:
     stop = threading.Event()
 
     def request_stop(signum: int, _frame: object) -> None:
+
         logger.info("%s received, stopping", signal.Signals(signum).name)
         stop.set()
 

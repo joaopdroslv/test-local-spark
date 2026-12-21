@@ -55,6 +55,7 @@ KEY = ["event_id"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--days",
@@ -80,6 +81,7 @@ def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     arrival days, so it must see each of their rows (silver then keeps its own days:
     `events_since`).
     """
+
     bronze = lake.read_table(spark=spark, uri=source)
     if bronze is None:
         return None
@@ -89,6 +91,7 @@ def read_bronze(spark: SparkSession, source: str, first_day: date) -> DataFrame 
 def window_start(first_day: date) -> datetime:
     """Midnight UTC of `first_day`, as an aware datetime: the same instant whatever the
     session time zone."""
+
     return datetime(first_day.year, first_day.month, first_day.day, tzinfo=UTC)
 
 
@@ -99,6 +102,7 @@ def events_since(bronze: DataFrame, first_day: date) -> DataFrame:
     TODO 8.4) and the rows without an event time (they fail the checks anyway; the
     quarantine keeps them, by arrival day).
     """
+
     return bronze.filter(F.col("event_time") >= F.lit(window_start(first_day)))
 
 
@@ -109,6 +113,7 @@ def counted_arrivals(arrivals: DataFrame, first_day: date) -> tuple[DataFrame, O
     Counted on their own, not as what is left over: a row that is neither quarantined, nor
     older, nor in the window (a valid row without an event time) makes the numbers differ.
     """
+
     seen = Observation("bronze_arrivals")
     older = is_valid() & (F.col("event_time") < F.lit(window_start(first_day)))
     counts = [F.count("*").alias("rows"), F.count_if(older).alias("older")]
@@ -118,6 +123,7 @@ def counted_arrivals(arrivals: DataFrame, first_day: date) -> tuple[DataFrame, O
 def counted_events(events: DataFrame) -> tuple[DataFrame, Observation]:
     """`events` (`events_since`), counted by the query that reads them, once it has run: the
     valid ones (`valid`), which silver deduplicates."""
+
     seen = Observation("window_events")
     return events.observe(seen, F.count_if(is_valid()).alias("valid")), seen
 
@@ -128,6 +134,7 @@ def read_latest_snapshot(spark: SparkSession, source: str) -> DataFrame:
     Master data changes slowly: today's categories apply to every event day rebuilt. Fails
     when there is no snapshot yet (the bronze.erp job hasn't run): silver needs the master data.
     """
+
     snapshots = lake.read_table(spark=spark, uri=source)
     if snapshots is None:
         raise FileNotFoundError(f"No ERP snapshot in {source}: run the bronze.erp job first")
@@ -139,6 +146,7 @@ def read_latest_snapshot(spark: SparkSession, source: str) -> DataFrame:
 
 def log_summary(written: DataFrame, events: DataFrame) -> None:
     """One line per event day written: its events, next to the bronze rows they came from."""
+
     in_bronze = dict(
         events.groupBy(F.to_date("event_time").alias("day")).count().collect()
     )  # one row per day
@@ -153,6 +161,7 @@ def log_summary(written: DataFrame, events: DataFrame) -> None:
 
 def log_failures(quarantined: DataFrame) -> None:
     """How many quarantined rows break each data quality rule (a row counts once per rule)."""
+
     failures = failure_counts(quarantined).collect()  # one row per rule broken
     if not failures:
         logger.info("No row of the arrival days read fails the data quality checks")
@@ -168,6 +177,7 @@ def reconcile_rows(
 ) -> None:
     """Check that every bronze row read went somewhere, and log it (or raise
     ReconciliationError). `written` / `quarantined`: the days the run wrote, read back."""
+
     arrivals = arrivals_seen.get
     valid = events_seen.get["valid"]
     reconcile(
@@ -189,6 +199,7 @@ def reconcile_rows(
 
 
 def main(argv: list[str] | None = None) -> None:
+
     args = parse_args(argv)
     configure_logging()
     settings = load_settings()

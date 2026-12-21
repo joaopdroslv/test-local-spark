@@ -29,6 +29,7 @@ DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 def configure_logging(settings: Settings | None = None) -> None:
     """Configure the root logger: format, level and output (stderr)."""
+
     settings = settings or load_settings()
 
     level = logging.getLevelNamesMapping().get(settings.log_level)

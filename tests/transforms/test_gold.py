@@ -56,6 +56,7 @@ def make_purchases(spark):
     """Silver purchases from partial dicts over DEFAULT_PURCHASE, each with its own event_id."""
 
     def make(*overrides):
+
         rows = [
             tuple(
                 (DEFAULT_PURCHASE | {"event_id": f"2019-Oct:{n}"} | override)[name]
@@ -69,6 +70,7 @@ def make_purchases(spark):
 
 
 def test_daily_sales_sums_each_day_category_and_brand(spark, make_purchases):
+
     phone = "electronics.smartphone"
     purchases = make_purchases(
         {},
@@ -96,6 +98,7 @@ def test_daily_sales_sums_each_day_category_and_brand(spark, make_purchases):
 
 
 def test_daily_sales_labels_what_the_data_does_not_know(make_purchases):
+
     purchases = make_purchases(
         {"brand": None},
         {"brand": None, "price": Decimal("1.00")},
@@ -117,6 +120,7 @@ def test_daily_sales_labels_what_the_data_does_not_know(make_purchases):
 
 
 def test_daily_sales_of_a_price_zero_purchase_counts_it(make_purchases):
+
     # A free product is still a purchase: counted, with no revenue
     [row] = daily_sales(make_purchases({"price": Decimal("0.00")})).collect()
 
@@ -124,6 +128,7 @@ def test_daily_sales_of_a_price_zero_purchase_counts_it(make_purchases):
 
 
 def test_daily_sales_of_no_purchases_is_empty(spark):
+
     assert daily_sales(spark.createDataFrame([], PURCHASES_DDL)).count() == 0
 
 
@@ -150,6 +155,7 @@ def make_daily(spark):
     """Gold daily sales from partial dicts over DEFAULT_DAILY."""
 
     def make(*overrides):
+
         rows = [
             tuple((DEFAULT_DAILY | override)[name] for name in DAILY_SALES_COLUMNS)
             for override in overrides
@@ -161,6 +167,7 @@ def make_daily(spark):
 
 def growth_of(table):
     """(month, category_id, revenue, previous_revenue, revenue_growth_pct) by category, month."""
+
     return [
         (row.month, row.category_id, row.revenue, row.previous_revenue, row.revenue_growth_pct)
         for row in table.orderBy("category_id", "month").collect()
@@ -168,6 +175,7 @@ def growth_of(table):
 
 
 def test_monthly_growth_sums_each_month_and_compares_with_the_one_before(spark, make_daily):
+
     daily = make_daily(
         {"sale_date": date(2026, 10, 1)},
         {"sale_date": date(2026, 10, 31), "brand": "apple", "revenue": Decimal("100.50")},
@@ -191,6 +199,7 @@ def test_monthly_growth_sums_each_month_and_compares_with_the_one_before(spark, 
 
 
 def test_monthly_growth_over_a_month_without_sales_is_null(make_daily):
+
     # No sale in November: December is not compared with October (the retired version did)
     daily = make_daily(
         {"sale_date": date(2026, 10, 5)},
@@ -206,6 +215,7 @@ def test_monthly_growth_over_a_month_without_sales_is_null(make_daily):
 
 
 def test_monthly_growth_compares_each_category_with_itself(make_daily):
+
     daily = make_daily(
         {"sale_date": date(2026, 10, 5)},
         {"sale_date": date(2026, 11, 5), "category_id": 11, "category_code": "computers.notebook"},
@@ -218,6 +228,7 @@ def test_monthly_growth_compares_each_category_with_itself(make_daily):
 
 
 def test_monthly_growth_from_a_month_of_free_products_is_null(make_daily):
+
     daily = make_daily(
         {"sale_date": date(2026, 10, 5), "revenue": Decimal("0.00")},
         {"sale_date": date(2026, 11, 5)},
@@ -243,6 +254,7 @@ DEC = date(2026, 12, 1)
 
 
 def test_top_products_ranks_each_month_within_each_department(spark, make_purchases):
+
     phone = {"product_id": 1, "price": Decimal("300.00")}
     tv = {"product_id": 2, "category_code": "electronics.video.tv", "price": Decimal("500.00")}
     sofa = {"product_id": 3, "category_code": "furniture.sofa", "category_l1": "furniture"}
@@ -273,6 +285,7 @@ def test_top_products_ranks_each_month_within_each_department(spark, make_purcha
 
 
 def test_top_products_keeps_only_the_top(make_purchases):
+
     purchases = make_purchases(*[{"product_id": n, "price": Decimal(n)} for n in range(1, 6)])
 
     rows = top_products(purchases=purchases, top=3).orderBy("rank").collect()
@@ -290,6 +303,7 @@ def test_top_products_keeps_only_the_top(make_purchases):
     ],
 )
 def test_top_products_ties_share_a_place(make_purchases, prices, expected):
+
     purchases = make_purchases(
         *[{"product_id": n, "price": Decimal(price)} for n, price in enumerate(prices, start=1)]
     )
@@ -300,6 +314,7 @@ def test_top_products_ties_share_a_place(make_purchases, prices, expected):
 
 
 def test_top_products_labels_a_product_as_of_its_last_purchase(make_purchases):
+
     # Reclassified during the month: ranked once, in the department of its last purchase
     purchases = make_purchases(
         {"event_time": datetime(2026, 12, 1), "category_l1": "appliances", "brand": None},
@@ -313,6 +328,7 @@ def test_top_products_labels_a_product_as_of_its_last_purchase(make_purchases):
 
 
 def test_top_customers_ranks_each_month(spark, make_purchases):
+
     a, b = "a1" * 32, "c3" * 32
     purchases = make_purchases(
         {"user_hash": a, "product_id": 1},
@@ -338,6 +354,7 @@ def test_top_customers_ranks_each_month(spark, make_purchases):
 
 
 def test_top_customers_keeps_only_the_top_with_ties(make_purchases):
+
     prices = ["3", "2", "2", "1"]
     purchases = make_purchases(
         *[{"user_hash": f"{n}" * 64, "price": Decimal(price)} for n, price in enumerate(prices)]

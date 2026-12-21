@@ -43,6 +43,7 @@ def make_raw(spark: SparkSession) -> Callable[..., DataFrame]:
     """Raw events from partial dicts over DEFAULT_EVENT; row_id is the position in the call."""
 
     def _make(*overrides: dict[str, Any]) -> DataFrame:
+
         rows = [
             {**DEFAULT_EVENT, "row_id": row_id, **override}
             for row_id, override in enumerate(overrides)
@@ -53,6 +54,7 @@ def make_raw(spark: SparkSession) -> Callable[..., DataFrame]:
 
 
 def test_parse_events_types_values_and_nulls_invalid_ones(spark, make_raw):
+
     raw = make_raw(
         {},
         # no time zone, not a number, decimal comma
@@ -73,6 +75,7 @@ def test_parse_events_types_values_and_nulls_invalid_ones(spark, make_raw):
 
 
 def test_file_summary_counts_event_types_and_time_range_per_file(spark, make_raw):
+
     raw = make_raw(
         {"event_time": "2019-10-01 00:00:05 UTC"},
         {"event_time": "2019-10-31 23:59:59 UTC", "event_type": "purchase"},
@@ -102,6 +105,7 @@ def test_file_summary_counts_event_types_and_time_range_per_file(spark, make_raw
 
 
 def test_time_order_flags_rows_placed_before_an_earlier_second(spark, make_raw):
+
     raw = make_raw(
         # sorted file; two rows in the same second, any order between them is fine
         {"file": "a", "event_time": "2019-10-01 10:00:01 UTC"},
@@ -123,6 +127,7 @@ def test_time_order_flags_rows_placed_before_an_earlier_second(spark, make_raw):
 
 
 def test_column_profile_counts_nulls_and_invalid_values(spark, make_raw):
+
     raw = make_raw(
         {},
         {"brand": None, "category_code": None},
@@ -150,6 +155,7 @@ def test_column_profile_counts_nulls_and_invalid_values(spark, make_raw):
 
 
 def test_duplicate_rows_counts_exact_copies_ignoring_file_position(spark, make_raw):
+
     copy = {"user_id": "1"}
     raw = make_raw(copy, copy, copy, {"user_id": "2"}, {"user_id": "2"}, {"user_id": "3"})
 
@@ -162,6 +168,7 @@ def test_duplicate_rows_counts_exact_copies_ignoring_file_position(spark, make_r
 
 
 def test_duplicate_rows_is_zero_without_copies(spark, make_raw):
+
     result = duplicate_rows(make_raw({"user_id": "1"}, {"user_id": "2"}))
 
     expected = spark.createDataFrame(
@@ -171,6 +178,7 @@ def test_duplicate_rows_is_zero_without_copies(spark, make_raw):
 
 
 def test_price_stats_per_event_type(spark, make_raw):
+
     raw = make_raw(
         {"price": "0.00"},
         {"price": "10.00"},
@@ -191,6 +199,7 @@ def test_price_stats_per_event_type(spark, make_raw):
 
 
 def test_top_values_ranks_by_events_with_share_of_all_events(spark, make_raw):
+
     raw = make_raw(
         {"user_id": "7"},
         {"user_id": "7"},

@@ -8,6 +8,7 @@ from sales_pipeline.config import ENV_PREFIX, load_settings
 @pytest.fixture
 def clean_env(monkeypatch):
     """No SALES_PIPELINE_* variables from whoever runs the tests."""
+
     import os
 
     for name in list(os.environ):
@@ -17,6 +18,7 @@ def clean_env(monkeypatch):
 
 
 def test_defaults_work_in_the_devcontainer(clean_env):
+
     settings = load_settings()
 
     assert settings.data_dir == "data"
@@ -31,6 +33,7 @@ def test_defaults_work_in_the_devcontainer(clean_env):
 
 
 def test_environment_overrides_defaults(clean_env):
+
     clean_env.setenv("SALES_PIPELINE_LAKE_ENDPOINT", "http://rustfs:9000/")
     clean_env.setenv("SALES_PIPELINE_LAKE_SECRET_KEY", "s3cr3t")
     clean_env.setenv("SALES_PIPELINE_SPARK_MASTER", "local[2]")
@@ -45,6 +48,7 @@ def test_environment_overrides_defaults(clean_env):
 
 
 def test_lake_uri_builds_s3a_paths(clean_env):
+
     settings = load_settings()
 
     assert settings.lake_uri("bronze") == "s3a://bronze"
@@ -66,6 +70,7 @@ def test_lake_uri_builds_s3a_paths(clean_env):
 
 @pytest.mark.parametrize("variable", ["LAKE_SECRET_KEY", "USER_HASH_SALT"])
 def test_secrets_never_show_in_repr(clean_env, variable):
+
     clean_env.setenv(ENV_PREFIX + variable, "do-not-log-me")
 
     settings = load_settings()
