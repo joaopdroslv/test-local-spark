@@ -31,6 +31,8 @@ dev = [
     "ruff>=0.17.6",
     # tests/test_schemas.py checks that what the producer writes reads with the landing schema
     "rees46-producer",
+    "isort>=9.0.2",
+    "black>=26.12.0",
 ]
 
 [tool.pytest.ini_options]
@@ -44,6 +46,17 @@ target-version = "py313"
 src = ["src", "sources/producer/src", "sources/erp/src"]
 
 [tool.ruff.lint]
-# E/F: pycodestyle + pyflakes, I: import sorting (replaces isort),
-# UP: modern Python syntax, B: likely bugs (flake8-bugbear)
-select = ["E", "F", "I", "UP", "B"]
+# Ruff only lints; formatting is isort + black (below). E/F: pycodestyle + pyflakes,
+# UP: modern Python syntax, B: likely bugs (flake8-bugbear). No I (import sorting): isort's job
+select = ["E", "F", "UP", "B"]
+
+# The formatters, run in this order before each commit: `uv run isort . && uv run black .`
+[tool.isort]
+profile = "black"  # wraps imports the way black would, so the two never undo each other
+line_length = 100
+known_first_party = ["sales_pipeline", "rees46_producer", "simulated_erp"]
+skip_gitignore = true
+
+[tool.black]
+line-length = 100
+target-version = ["py313"]

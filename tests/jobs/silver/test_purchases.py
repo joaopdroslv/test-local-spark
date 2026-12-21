@@ -41,7 +41,9 @@ def test_purchases_since_rebuilds_the_window_with_whole_visits(spark, tmp_path):
     spark.createDataFrame(
         [event(*row) for row in rows],
         EVENTS_DDL,
-    ).write.partitionBy("event_date").parquet(source)
+    ).write.partitionBy(
+        "event_date"
+    ).parquet(source)
 
     purchases = purchases_since(spark=spark, source=source, first_day=date(2026, 12, 9))
 

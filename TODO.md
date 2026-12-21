@@ -16,6 +16,9 @@ Roadmap to turn this project from "a notebook disguised as scripts" into a PySpa
 - [x] **1.2** Run `ruff format` + `ruff check --fix` over the existing code (formatting-only commit, no logic changes)
 - [x] **1.3** Rename the project in `pyproject.toml` (currently `test-local-spark`) and write a real `description`
 - [x] **1.4** Write `README.md` (currently empty): goal, devcontainer setup, how to generate data, how to run the jobs
+- [x] **1.5** (2026-12-21; the maintainer's habit) Formatters back to `isort` then `black` (dev dependencies, configured in `pyproject.toml`: line length 100, isort `profile = "black"`), run before each commit; ruff only lints, without its import rule (`I`). Reverses 1.1's formatting part
+
+  Done: isort changed nothing (ruff's import order already matched), black reformatted 3 files, each with the same AST as before (formatting only); `ruff check` passes. Commands in `README.md` and `CLAUDE.md`
 
 ## Step 2: Project structure
 
@@ -232,7 +235,7 @@ Substeps:
 
 Not part of the roadmap: optional extras, considered overkill for now. Pick them up anytime.
 
-- **pre-commit hooks**: run checks automatically before each `git commit` (trailing whitespace, end-of-file, yaml/toml syntax, large files, `ruff check --fix`, `ruff format`). Tip: run ruff as a `repo: local` hook (`uv run --frozen ruff`) so it uses the version pinned in `uv.lock`. The hook must be installed (`pre-commit install`) in the environment where commits are made (host vs devcontainer).
+- **pre-commit hooks**: run checks automatically before each `git commit` (trailing whitespace, end-of-file, yaml/toml syntax, large files, `isort`, `black`, `ruff check`). Tip: run them as a `repo: local` hook (`uv run --frozen isort`, ...) so they use the versions pinned in `uv.lock`. The hook must be installed (`pre-commit install`) in the environment where commits are made (host vs devcontainer).
 - **More gold marts** (6.7, skipped): conversion funnel by (visit, product) pairs with cart abandonment, sessions by hour and weekday, price changes per product, daily margins, suppliers ranked by gross profit and margin erosion when a price drops. Their split is in `TODO.md` at commit `c20a87b`. Worth it if the project ever needs dashboards; they add little Spark beyond 6.6.
 - **ERP changes over time**: a small script that now and then updates some rows of the ERP database (4.4: new costs, a product moving to another supplier, new carrier prices, setting `updated_at`). Material for incremental JDBC ingestion (only rows with `updated_at` after the last run) and for SCD type 2 on costs and suppliers (9.2).
-- **CI with GitHub Actions**: on every push / pull request, run `ruff check` + `ruff format --check` and, once tests exist (Step 3), `pytest`. CI becomes really valuable once there are tests, since it guarantees nothing merges without them passing.
+- **CI with GitHub Actions**: on every push / pull request, run `isort --check` + `black --check` + `ruff check` and, once tests exist (Step 3), `pytest`. CI becomes really valuable once there are tests, since it guarantees nothing merges without them passing.

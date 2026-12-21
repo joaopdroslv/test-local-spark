@@ -81,8 +81,8 @@ Run from the repo root (data paths are relative to it).
 ```bash
 uv sync --frozen --all-packages                    # install pinned deps (pipeline + sources/*)
 
+uv run isort . && uv run black .                   # format, in this order, before each commit
 uv run ruff check .                                # lint
-uv run ruff format .                               # format
 uv run pytest                                      # tests (need Java 17+: devcontainer, or the container below)
 
 uv run python -m sales_pipeline.jobs.bronze.events [--days N] [--input URI] [--output URI]
@@ -151,7 +151,7 @@ From the Windows host, run the tests in the devcontainer image (read-only mount,
 
 Tooling notes:
 - Packaging: `uv_build` backend, src layout: `src/sales_pipeline/` is what goes into the wheel (and `sources/<member>/src/<module>/` for each source package). `uv sync` installs them in **editable** mode, so code changes need no reinstall; only changes to `pyproject.toml` need a new `uv sync`.
-- Ruff config lives in `pyproject.toml` (line length 100, rules `E, F, I, UP, B`). Run lint + format before proposing a commit.
+- Formatters: **isort, then black** (`uv run isort . && uv run black .`), before each commit; ruff only lints (`uv run ruff check .`). All three configured in `pyproject.toml`, line length 100: isort with `profile = "black"` (it wraps imports as black would, so neither undoes the other), ruff with rules `E, F, UP, B` (no `I`: import order is isort's). Never `ruff format`: it differs from black in details, and two formatters would keep rewriting each other's output. Run format + lint before proposing a commit.
 - `.gitattributes` forces LF everywhere (the host has `core.autocrlf=true`; the code runs in Linux).
 - Windows PowerShell 5.1 reads UTF-8 files without BOM as ANSI: don't rewrite repo files with `Get-Content` / `Set-Content` (it corrupts characters like `→`). Use the file edit tools or Python with `encoding="utf-8"`.
 - No pre-commit hooks and no CI on purpose (overkill for now); they are listed under "Suggestions" at the end of `TODO.md`.
@@ -279,7 +279,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `jobs/silver
 
 _Update this section as steps are completed._
 
-**Completed steps:** Step 1 (repo hygiene: ruff, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests), Step 4 (the source), Step 5 (lake + replay producer; 5.7, injected data issues, deferred). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. Step 5 in short: Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`; the replay producer, `sources/producer/`, running as the compose service `producer`; landing objects expire after 7 days; README has a quick start.
+**Completed steps:** Step 1 (repo hygiene: formatters and linter, README), Step 2 (project structure: package, config, Spark factory, logging, jobs, pure transforms), Step 3 (tests), Step 4 (the source), Step 5 (lake + replay producer; 5.7, injected data issues, deferred). The synthetic flat sales dataset those steps were built on (generator, 5 analyses, `SALES_SCHEMA`) is retired (6.10, done early); it remains in the git history. Step 5 in short: Docker in the devcontainer; RustFS + buckets via compose; lake endpoint and credentials in config; Spark ↔ RustFS via s3a, verified by `check_lake`; the replay producer, `sources/producer/`, running as the compose service `producer`; landing objects expire after 7 days; README has a quick start.
 
 Step 4 in short: REES46 downloaded (`scripts/download_rees46.py`), profiled (`tools/profile_source/`, findings under 4.2 in `TODO.md`), its landing events described in `docs/data-contract.md` (`LANDING_EVENT_SCHEMA`), and the simulated ERP built from it (`build-erp`, `sources/erp/` -> `data/source/erp/erp.db`, second part of the contract). The two simulated source systems (producer, ERP) live outside the pipeline package, in a uv workspace (`sources/*`).
 
@@ -294,8 +294,8 @@ Row counts are reconciled on each run (6.9, `quality/reconciliation.py`): bronze
 **Layout:**
 ```
 .devcontainer/         Dockerfile + devcontainer.json (Python 3.13, Java 21, uv)
-pyproject.toml         distribution `sales-pipeline` + uv workspace root (members `sources/*`), ruff and
-                       pytest config for all of them
+pyproject.toml         distribution `sales-pipeline` + uv workspace root (members `sources/*`), isort,
+                       black, ruff and pytest config for all of them
 docker-compose.yml     project `sales-pipeline`: rustfs (named volume lake-data) + one-shot storage-init
                        (buckets landing / bronze / silver / gold / quarantine; lifecycle rule: landing objects expire
                        after LANDING_RETENTION_DAYS, default 7) + producer (image built from
@@ -517,7 +517,7 @@ data/                  local data root; contents gitignored (`data/*` + `!data/.
 TODO.md                roadmap
 ```
 
-**Formatting / lint:** `ruff` (dev dependency).
+**Formatting / lint:** `isort` + `black` format (in that order), `ruff` lints (dev dependencies).
 
 ## Decision log
 
@@ -574,3 +574,4 @@ Append one line per decision (date, what, why).
 - 2026-12-21: 6.7 skipped (the maintainer's call, the same day as its split): the project's aim is learning the architecture and its concepts, not a production set of marts, and the five marts would repeat what 6.6 taught (grain and additive measures, `lag`, broadcast join, rankings). Its one new concept, the join by range of the billable weight with the shipping brackets, moved to 9.1 / 9.3 (where the ERP's costs reach `fact_purchases`); the marts went to "Suggestions". 6.8 ticked without code: `lake.overwrite_partitions` already repartitions by the partition column before `partitionBy` (since 6.1b), and every silver / gold table is partitioned by a date but the one rebuilt whole.
 - 2026-12-21: Row count reconciliation (6.9) in the two jobs where rows pass through one by one: `bronze.events` (landing lines read = bronze rows written) and `silver.events` (bronze rows read = quarantined + valid of older event days + valid of the window; those = silver events + duplicates). Not in sessions, purchases or gold: they aggregate or select, so their rows don't map one to one (reconciling measures, e.g. revenue in gold = revenue in silver purchases, would be another check). Each part counted on its own, so a lost or extra row shows as a difference (a valid row without an event time, a quarantine write missing rows); the duplicates are the only part counted as the difference, checked only for not being negative, because counting them on their own means deduplicating twice. A mismatch fails the job (`ReconciliationError`), like a duplicate key: it is a bug, not bad input. The rows read are counted with `DataFrame.observe` during the writes, not with `count()` afterwards: no second pass over gzipped landing, and the same rows the write saw while the producer keeps adding batches. What was written is counted by reading it back (what is stored). Found on the stack: with AQE, an empty write (the quarantine, usually empty) lost the observed counts and the job failed; `build_spark` now excludes `AQEPropagateEmptyRelation` for every job (no other effect on results; empty branches still run, over no rows). Verified on the stack: both jobs reconcile, and silver's numbers equal plain counts over the tables (63,498 bronze rows = 0 + 0 + 63,498; 63,462 silver events + 36 duplicates).
 - 2026-12-21: Keyword arguments in every call to our own functions with two or more arguments (2.12, a refactor; the maintainer's style). Done with an AST script over the repo (src, tests, scripts, sources): each positional argument of a call to a function defined in the repo got its parameter's name, 247 calls in 41 files; calls into libraries untouched, `*args` kept positional (Python can't name them). Not enforced in the signatures (a bare `*` would make the parameters keyword-only and Python would refuse positional calls): the convention is written in "Code conventions". Verified: a static check that every keyword names a parameter of the function called (the jobs' `main()` included, which tests don't call), no positional-only parameters, the 229 tests, and the 9 jobs plus `check_lake` run on the stack (exit 0).
+- 2026-12-21: Formatters back to **isort + black** (1.5, the maintainer's habit: `isort .`, then `black .`, before each commit), reversing 1.1's ruff-only setup; ruff stays as the linter only, without its import rule (`I`), so imports have one owner (isort, `profile = "black"` so it never fights black). `ruff format` dropped: close to black but not identical, and two formatters would keep undoing each other. On the code formatted by ruff until now, isort changed nothing and black changed 3 files (same AST as before). Run by hand, like the rest of the checks: pre-commit hooks stay a suggestion.

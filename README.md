@@ -204,8 +204,8 @@ data/            local datasets (not versioned)
 ## Development
 
 ```bash
-uv run ruff check .            # lint
-uv run ruff format .           # format
+uv run isort . && uv run black .   # format (in this order), before each commit
+uv run ruff check .                # lint
 uv run pytest                  # all tests, pipeline and sources (need Java 17+: run them in the devcontainer)
 uv sync --all-packages         # after changing a pyproject.toml (code changes need no reinstall)
 ```

@@ -27,8 +27,7 @@ def build_spark(app_name: str, settings: Settings | None = None) -> SparkSession
     settings = settings or load_settings()
 
     builder = (
-        SparkSession.builder.appName(app_name)
-        .config("spark.driver.memory", settings.driver_memory)
+        SparkSession.builder.appName(app_name).config("spark.driver.memory", settings.driver_memory)
         # Dates and times in UTC wherever the job runs: the session time zone decides which
         # day a timestamp falls on (to_date, partitions by day) and how timestamps are shown.
         # Spark's default is the JVM's, i.e. the machine's

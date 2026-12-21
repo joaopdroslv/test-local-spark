@@ -15,13 +15,11 @@ BIG = 2053013555631882655
 def erp_db(tmp_path):
     path = tmp_path / "erp.db"
     conn = sqlite3.connect(path)
-    conn.executescript(
-        """
+    conn.executescript("""
         CREATE TABLE products (product_id BIGINT PRIMARY KEY, category_id BIGINT NOT NULL,
                                brand TEXT, unit_cost NUMERIC(10, 2) NOT NULL);
         CREATE TABLE suppliers (supplier_id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-        """
-    )
+        """)
     conn.executemany(
         "INSERT INTO products VALUES (?, ?, ?, ?)",
         [(1000000 + i * 997, BIG, f"brand{i % 3}", 10.5 + i) for i in range(20)]
