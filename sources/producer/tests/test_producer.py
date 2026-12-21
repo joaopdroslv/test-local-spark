@@ -88,7 +88,7 @@ def test_read_source_numbers_the_lines_of_each_file(tmp_path):
     write_month(tmp_path, "2019-Nov.csv.gz", {"event_time": "2019-11-01 00:00:00 UTC"})
     write_month(tmp_path, "2019-Oct.csv.gz", {}, {"event_time": "2019-10-01 00:00:04 UTC"})
 
-    rows = list(read_source(tmp_path, Position()))
+    rows = list(read_source(source_dir=tmp_path, start=Position()))
 
     assert [(row.event_id, row.time) for row in rows] == [
         ("2019-Oct:1", datetime(2019, 10, 1, 0, 0, 0, tzinfo=UTC)),
@@ -110,7 +110,7 @@ def test_read_source_resumes_after_the_position(tmp_path, file, line, expected):
     write_month(tmp_path, "2019-Oct.csv.gz", {}, {})
     write_month(tmp_path, "2019-Nov.csv.gz", {}, {})
 
-    rows = read_source(tmp_path, Position(file, line))
+    rows = read_source(source_dir=tmp_path, start=Position(file, line))
 
     assert [row.event_id for row in rows] == expected
 
@@ -119,14 +119,14 @@ def test_read_source_rejects_a_position_in_a_missing_file(tmp_path):
     write_month(tmp_path, "2019-Oct.csv.gz", {})
 
     with pytest.raises(FileNotFoundError, match="2019-Sep.csv.gz"):
-        list(read_source(tmp_path, Position("2019-Sep.csv.gz", 3)))
+        list(read_source(source_dir=tmp_path, start=Position("2019-Sep.csv.gz", 3)))
 
 
 def test_read_source_fails_without_source_files(tmp_path):
     (tmp_path / "2019-Oct.csv.gz.part").touch()  # a download in progress doesn't count
 
     with pytest.raises(FileNotFoundError, match="download them first"):
-        list(read_source(tmp_path, Position()))
+        list(read_source(source_dir=tmp_path, start=Position()))
 
 
 def test_to_event_follows_the_contract():
@@ -134,7 +134,7 @@ def test_to_event_follows_the_contract():
     row = SourceRow("2019-Oct.csv.gz", 17, SOURCE_START, fields)
 
     event = to_event(
-        row,
+        row=row,
         event_time=datetime(2026, 12, 10, 15, 39, 51, 250_999, tzinfo=UTC),
         sent_at=datetime(2026, 12, 10, 15, 40, tzinfo=UTC),
     )
@@ -158,7 +158,7 @@ def test_to_event_follows_the_contract():
 def test_batch_key_follows_the_arrival_time():
     sent_at = datetime(2026, 12, 10, 5, 7, 9, 999_000, tzinfo=UTC)
 
-    assert batch_key(sent_at, 42) == (
+    assert batch_key(sent_at=sent_at, number=42) == (
         "events/date=2026-12-10/hour=05/batch-20261210T050709Z-000042.jsonl.gz"
     )
 
@@ -168,10 +168,10 @@ def test_replay_sends_the_rows_that_are_due_at_each_flush():
     clock = FakeClock()
 
     final = replay(
-        rows_at(0, 0, 30, 120, 121, 500),
-        sent.__setitem__,
-        Position(),
-        saved.append,
+        rows=rows_at(0, 0, 30, 120, 121, 500),
+        sink=sent.__setitem__,
+        position=Position(),
+        save=saved.append,
         speedup=2,
         flush_interval=60,
         clock=clock,
@@ -180,7 +180,7 @@ def test_replay_sends_the_rows_that_are_due_at_each_flush():
 
     # Flush every 60 s at speedup 2: source seconds up to 120, 240, 360, 480, 600 are due
     flushes = [REPLAY_START + timedelta(seconds=s) for s in (60, 120, 300)]
-    assert list(sent) == [batch_key(at, n) for n, at in enumerate(flushes, start=1)]
+    assert list(sent) == [batch_key(sent_at=at, number=n) for n, at in enumerate(flushes, start=1)]
     batches = [decode(body) for body in sent.values()]
     assert [[e["event_id"] for e in batch] for batch in batches] == [
         ["2019-Oct:1", "2019-Oct:2", "2019-Oct:3", "2019-Oct:4"],
@@ -216,10 +216,10 @@ def test_a_failed_upload_keeps_the_position():
 
     with pytest.raises(ConnectionError):
         replay(
-            rows_at(0),
-            failing_sink,
-            Position(),
-            saved.append,
+            rows=rows_at(0),
+            sink=failing_sink,
+            position=Position(),
+            save=saved.append,
             speedup=1,
             flush_interval=60,
             clock=clock,
@@ -234,10 +234,10 @@ def test_replay_stops_when_asked():
     clock = FakeClock(ticks=1)
 
     final = replay(
-        rows_at(0, 90),
-        sent.__setitem__,
-        Position(),
-        saved.append,
+        rows=rows_at(0, 90),
+        sink=sent.__setitem__,
+        position=Position(),
+        save=saved.append,
         speedup=1,
         flush_interval=60,
         clock=clock,
@@ -257,10 +257,10 @@ def test_the_upload_time_counts_toward_the_interval():
         clock.now += timedelta(seconds=40)  # every upload takes 40 s
 
     replay(
-        rows_at(0, 90),
-        slow_sink,
-        Position(),
-        lambda position: None,
+        rows=rows_at(0, 90),
+        sink=slow_sink,
+        position=Position(),
+        save=lambda position: None,
         speedup=1,
         flush_interval=60,
         clock=clock,
@@ -269,7 +269,7 @@ def test_the_upload_time_counts_toward_the_interval():
 
     # A flush every 60 s (at 60 and 120), not every 60 s + the upload (at 60 and 160)
     flushes = [REPLAY_START + timedelta(seconds=s) for s in (60, 120)]
-    assert list(sent) == [batch_key(at, n) for n, at in enumerate(flushes, start=1)]
+    assert list(sent) == [batch_key(sent_at=at, number=n) for n, at in enumerate(flushes, start=1)]
 
 
 def test_every_event_of_a_batch_carries_the_flush_time():
@@ -282,10 +282,10 @@ def test_every_event_of_a_batch_carries_the_flush_time():
             yield row
 
     replay(
-        slow_rows(),
-        sent.__setitem__,
-        Position(),
-        lambda position: None,
+        rows=slow_rows(),
+        sink=sent.__setitem__,
+        position=Position(),
+        save=lambda position: None,
         speedup=1,
         flush_interval=60,
         clock=clock,
@@ -302,10 +302,10 @@ def test_replay_of_nothing_sends_nothing():
     clock = FakeClock()
 
     final = replay(
-        rows_at(),
-        sent.__setitem__,
-        Position("2019-Dec.csv.gz", 9, 7),
-        saved.append,
+        rows=rows_at(),
+        sink=sent.__setitem__,
+        position=Position("2019-Dec.csv.gz", 9, 7),
+        save=saved.append,
         speedup=1,
         flush_interval=60,
         clock=clock,
@@ -326,10 +326,10 @@ def test_a_restart_continues_from_the_saved_position(tmp_path):
     for ticks in (1, 1, 100):  # stopped twice, then runs to the end
         clock = FakeClock(ticks)
         replay(
-            read_source(source, load_position(state)),
-            sent.__setitem__,
-            load_position(state),
-            lambda position: save_position(state, position),
+            rows=read_source(source_dir=source, start=load_position(state)),
+            sink=sent.__setitem__,
+            position=load_position(state),
+            save=lambda position: save_position(path=state, position=position),
             speedup=1,
             flush_interval=60,
             clock=clock,
@@ -346,8 +346,8 @@ def test_position_file_round_trip(tmp_path):
     path = tmp_path / "producer" / "state.json"
     assert load_position(path) == Position()
 
-    save_position(path, Position("2019-Nov.csv.gz", 123, 4))
-    save_position(path, Position("2019-Nov.csv.gz", 456, 5))
+    save_position(path=path, position=Position("2019-Nov.csv.gz", 123, 4))
+    save_position(path=path, position=Position("2019-Nov.csv.gz", 456, 5))
 
     assert load_position(path) == Position("2019-Nov.csv.gz", 456, 5)
     assert [p.name for p in path.parent.iterdir()] == ["state.json"]  # no temporary file left

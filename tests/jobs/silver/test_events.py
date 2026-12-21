@@ -40,7 +40,7 @@ def test_read_bronze_reads_every_row_of_the_recent_arrival_days(spark, tmp_path)
     source = str(tmp_path / "events")
     spark.createDataFrame(ROWS, ROWS_DDL).write.partitionBy("_landing_date").parquet(source)
 
-    bronze = read_bronze(spark, source, first_day=date(2026, 12, 9))
+    bronze = read_bronze(spark=spark, source=source, first_day=date(2026, 12, 9))
 
     # Whatever their event time: the quarantine rebuilds these arrival days
     assert sorted(row.event_id for row in bronze.collect()) == [
@@ -54,14 +54,17 @@ def test_read_bronze_reads_every_row_of_the_recent_arrival_days(spark, tmp_path)
 def test_events_since_keeps_the_events_of_the_recent_days(spark):
     bronze = spark.createDataFrame(ROWS, ROWS_DDL)
 
-    events = events_since(bronze, first_day=date(2026, 12, 9))
+    events = events_since(bronze=bronze, first_day=date(2026, 12, 9))
 
     # Not the late event of an older day, nor the rows without an event time
     assert sorted(row.event_id for row in events.collect()) == ["first", "old", "today"]
 
 
 def test_read_bronze_of_an_empty_bronze_is_none(spark, tmp_path):
-    assert read_bronze(spark, str(tmp_path / "events"), first_day=date(2026, 12, 9)) is None
+    assert (
+        read_bronze(spark=spark, source=str(tmp_path / "events"), first_day=date(2026, 12, 9))
+        is None
+    )
 
 
 def test_read_latest_snapshot_reads_only_the_latest_day(spark, tmp_path):
@@ -71,7 +74,7 @@ def test_read_latest_snapshot_reads_only_the_latest_day(spark, tmp_path):
         "product_id bigint, category_id bigint, _snapshot_date date",
     ).write.partitionBy("_snapshot_date").parquet(source)
 
-    snapshot = read_latest_snapshot(spark, source)
+    snapshot = read_latest_snapshot(spark=spark, source=source)
 
     assert sorted((row.product_id, row.category_id) for row in snapshot.collect()) == [
         (1, 11),
@@ -81,7 +84,7 @@ def test_read_latest_snapshot_reads_only_the_latest_day(spark, tmp_path):
 
 def test_read_latest_snapshot_without_any_fails(spark, tmp_path):
     with pytest.raises(FileNotFoundError, match="run the bronze.erp job first"):
-        read_latest_snapshot(spark, str(tmp_path / "products"))
+        read_latest_snapshot(spark=spark, source=str(tmp_path / "products"))
 
 
 def test_read_bronze_of_a_bronze_without_data_files_is_none(spark, tmp_path):
@@ -89,7 +92,7 @@ def test_read_bronze_of_a_bronze_without_data_files_is_none(spark, tmp_path):
     source = str(tmp_path / "events")
     spark.createDataFrame([], ROWS_DDL).write.partitionBy("_landing_date").parquet(source)
 
-    assert read_bronze(spark, source, first_day=date(2026, 12, 9)) is None
+    assert read_bronze(spark=spark, source=source, first_day=date(2026, 12, 9)) is None
 
 
 BRONZE_DDL = (
@@ -152,24 +155,34 @@ def arrivals(make_arrivals):
 def write_like_the_job(spark, tmp_path, arrivals, first_day):
     """What main() does with the arrivals, without the ERP: the two writes, counted, then
     read back."""
-    counted, events_seen = counted_events(events_since(arrivals, first_day))
+    counted, events_seen = counted_events(events_since(bronze=arrivals, first_day=first_day))
     silver = to_silver_events(counted)
-    lake.overwrite_partitions(silver, str(tmp_path / "silver"), "event_date")
-    all_arrivals, arrivals_seen = counted_arrivals(arrivals, first_day)
+    lake.overwrite_partitions(df=silver, uri=str(tmp_path / "silver"), column="event_date")
+    all_arrivals, arrivals_seen = counted_arrivals(arrivals=arrivals, first_day=first_day)
     quarantine = to_quarantine(all_arrivals)
-    lake.overwrite_partitions(quarantine, str(tmp_path / "quarantine"), "_landing_date")
+    lake.overwrite_partitions(
+        df=quarantine, uri=str(tmp_path / "quarantine"), column="_landing_date"
+    )
     written = lake.read_back(
-        spark, str(tmp_path / "silver"), silver.schema, "event_date", first_day
+        spark=spark,
+        uri=str(tmp_path / "silver"),
+        schema=silver.schema,
+        column="event_date",
+        first=first_day,
     )
     quarantined = lake.read_back(
-        spark, str(tmp_path / "quarantine"), quarantine.schema, "_landing_date", first_day
+        spark=spark,
+        uri=str(tmp_path / "quarantine"),
+        schema=quarantine.schema,
+        column="_landing_date",
+        first=first_day,
     )
     return arrivals_seen, events_seen, written, quarantined
 
 
 def test_the_counts_are_those_of_the_rows_the_writes_read(spark, tmp_path, arrivals):
     arrivals_seen, events_seen, written, quarantined = write_like_the_job(
-        spark, tmp_path, arrivals, date(2026, 12, 9)
+        spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
 
     assert arrivals_seen.get == {"rows": 7, "older": 1}
@@ -178,7 +191,9 @@ def test_the_counts_are_those_of_the_rows_the_writes_read(spark, tmp_path, arriv
 
 
 def test_the_rows_read_are_reconciled_with_the_rows_written(spark, tmp_path, arrivals, caplog):
-    counts = write_like_the_job(spark, tmp_path, arrivals, date(2026, 12, 9))
+    counts = write_like_the_job(
+        spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
+    )
 
     with caplog.at_level(logging.INFO, logger="sales_pipeline.quality.reconciliation"):
         reconcile_rows(*counts)
@@ -192,21 +207,31 @@ def test_the_rows_read_are_reconciled_with_the_rows_written(spark, tmp_path, arr
 
 def test_a_row_missing_from_the_quarantine_fails_the_reconciliation(spark, tmp_path, arrivals):
     arrivals_seen, events_seen, written, quarantined = write_like_the_job(
-        spark, tmp_path, arrivals, date(2026, 12, 9)
+        spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
 
     with pytest.raises(ReconciliationError, match=r"\+1 rows unaccounted for"):
-        reconcile_rows(arrivals_seen, events_seen, written, quarantined.limit(2))
+        reconcile_rows(
+            arrivals_seen=arrivals_seen,
+            events_seen=events_seen,
+            written=written,
+            quarantined=quarantined.limit(2),
+        )
 
 
 def test_rows_multiplied_in_silver_fail_the_reconciliation(spark, tmp_path, arrivals):
     arrivals_seen, events_seen, written, quarantined = write_like_the_job(
-        spark, tmp_path, arrivals, date(2026, 12, 9)
+        spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
 
     # Like a join on a duplicated key: four rows out of three valid ones
     with pytest.raises(ReconciliationError, match="gave 1 rows more than read"):
-        reconcile_rows(arrivals_seen, events_seen, written.union(written), quarantined)
+        reconcile_rows(
+            arrivals_seen=arrivals_seen,
+            events_seen=events_seen,
+            written=written.union(written),
+            quarantined=quarantined,
+        )
 
 
 def test_the_counts_survive_an_empty_quarantine(spark, tmp_path, make_arrivals):
@@ -216,7 +241,7 @@ def test_the_counts_survive_an_empty_quarantine(spark, tmp_path, make_arrivals):
     arrivals = make_arrivals({}, {"event_id": "2019-Oct:21"})
 
     arrivals_seen, events_seen, written, quarantined = write_like_the_job(
-        spark, tmp_path, arrivals, date(2026, 12, 9)
+        spark=spark, tmp_path=tmp_path, arrivals=arrivals, first_day=date(2026, 12, 9)
     )
 
     assert arrivals_seen.get == {"rows": 2, "older": 0}

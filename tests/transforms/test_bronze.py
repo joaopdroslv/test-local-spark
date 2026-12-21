@@ -42,7 +42,7 @@ def bronze_of(spark):
         df = spark.createDataFrame(
             [(line, date(2026, 12, 10), 15, FILE) for line in lines], LINES_DDL
         )
-        return to_bronze(df, F.lit("2026-12-10 16:00:00").cast("timestamp"))
+        return to_bronze(lines=df, ingested_at=F.lit("2026-12-10 16:00:00").cast("timestamp"))
 
     return run
 

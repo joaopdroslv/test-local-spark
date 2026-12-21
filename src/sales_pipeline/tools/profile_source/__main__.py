@@ -48,9 +48,9 @@ def main(argv: list[str] | None = None) -> None:
     settings = load_settings()
     source = args.input or settings.rees46_dir
 
-    spark = build_spark("profile-source", settings)
+    spark = build_spark(app_name="profile-source", settings=settings)
     try:
-        raw = read_rees46(spark, source).withColumn(
+        raw = read_rees46(spark=spark, path=source).withColumn(
             # Increasing in file order: each .csv.gz is read start to end by one task
             "row_id",
             F.monotonically_increasing_id(),
@@ -83,9 +83,15 @@ def main(argv: list[str] | None = None) -> None:
             ("Columns", column_profile(raw)),
             ("Exact duplicate rows", duplicate_rows(raw)),
             ("Price", price_stats(events)),
-            (f"Top {args.top} users", top_values(events, "user_id", args.top)),
-            (f"Top {args.top} products", top_values(events, "product_id", args.top)),
-            (f"Top {args.top} sessions", top_values(events, "user_session", args.top)),
+            (f"Top {args.top} users", top_values(events=events, column="user_id", n=args.top)),
+            (
+                f"Top {args.top} products",
+                top_values(events=events, column="product_id", n=args.top),
+            ),
+            (
+                f"Top {args.top} sessions",
+                top_values(events=events, column="user_session", n=args.top),
+            ),
         ]
         for title, profile in profiles:
             # The profile is the job's output: stdout, not the log

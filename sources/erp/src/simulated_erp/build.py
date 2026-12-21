@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> None:
     spark = build_spark()
     try:
         start = time.time()
-        events = read_events(spark, source)
+        events = read_events(spark=spark, path=source)
         # ~243K products: small enough for memory, and both tables below are built from it
         catalog = erp_tables.product_catalog(events).persist(StorageLevel.MEMORY_AND_DISK)
         logger.info("%s products seen in %s (%.1fs)", catalog.count(), source, time.time() - start)
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> None:
         tables: dict[str, DataFrame] = {
             "categories": categories,
             "suppliers": erp_tables.suppliers(spark),
-            "products": erp_tables.products(catalog, categories),
+            "products": erp_tables.products(catalog=catalog, categories=categories),
             "shipping_rates": erp_tables.shipping_rates(spark),
         }
 

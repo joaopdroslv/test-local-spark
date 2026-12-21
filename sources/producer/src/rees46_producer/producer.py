@@ -195,9 +195,13 @@ def replay(
 
         if batch:
             number = position.batch + 1
-            key = batch_key(sent_at, number)
+            key = batch_key(sent_at=sent_at, number=number)
             events = [
-                to_event(row, replay_start + (row.time - source_start) / speedup, sent_at)
+                to_event(
+                    row=row,
+                    event_time=replay_start + (row.time - source_start) / speedup,
+                    sent_at=sent_at,
+                )
                 for row in batch
             ]
             sink(key, encode_batch(events))
@@ -278,10 +282,10 @@ def main() -> None:
         settings.flush_interval_seconds,
     )
     replay(
-        read_source(source, position),
-        s3_sink(settings),
-        position,
-        partial(save_position, state),
+        rows=read_source(source_dir=source, start=position),
+        sink=s3_sink(settings),
+        position=position,
+        save=partial(save_position, state),
         speedup=settings.speedup,
         flush_interval=settings.flush_interval_seconds,
         clock=lambda: datetime.now(UTC),

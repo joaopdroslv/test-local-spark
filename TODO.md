@@ -47,6 +47,9 @@ data/               # all generated/landed data (gitignored)
 - [x] **2.9** Move the transform script to `jobs/analyze_sales.py`: `main()`, `argparse`, logging; replace the blocking `input()` with an opt-in `--keep-ui` flag; delete `src/transform_data.py`
 - [x] **2.10** Update `README.md` and `CLAUDE.md` with the new layout and commands
 - [x] **2.11** (2026-12-16, during Step 6) Layout by layer and table: `jobs/<layer>/<table>.py` builds `s3a://<layer>/<table>` (`ingest_bronze` -> `jobs/bronze/events.py`, `ingest_erp` -> `jobs/bronze/erp.py`, `build_silver_events` -> `jobs/silver/events.py`, `build_silver_sessions` -> `jobs/silver/sessions.py`; scheduler names `<layer>.<table>`), and the tools run by hand (`check_lake`, `profile_source`) out of `jobs/` into `tools/`, each with its own code (the profiling functions, the REES46 CSV reader and schema left `transforms/`, `sources.py` and `schemas.py`). Behavior unchanged
+- [x] **2.12** (2026-12-21, during Step 6; the maintainer's style) Keyword arguments in calls to our own functions: a call with two or more arguments names each of them (`lake.read_back(spark=spark, uri=target, ...)`); a single argument may stay positional; library calls and `*args` untouched. A refactor, behavior unchanged
+
+  Done: an AST script found and rewrote 247 calls in 41 files (src, tests, scripts, sources), each positional argument named after the parameter of the function called; the convention is in `CLAUDE.md` ("Code conventions"). Verified: a static check that every keyword is a parameter of the function called (the jobs' `main()` too, which tests don't call) and that none of our functions has positional-only parameters; the 229 tests; the 9 jobs and `check_lake` run on the stack, exit 0. Not run: `profile_source` (1.5 h), `build-erp` (rewrites the ERP), the producer (would write to the live landing): their calls are covered by the static check and their tests
 
 ## Step 3: Tests
 

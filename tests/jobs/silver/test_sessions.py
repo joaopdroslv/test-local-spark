@@ -33,13 +33,16 @@ def test_sessions_since_rebuilds_only_the_visits_started_in_the_window(spark, tm
         EVENTS_DDL,
     ).write.partitionBy("event_date").parquet(source)
 
-    sessions = sessions_since(spark, source, first_day=date(2026, 12, 9))
+    sessions = sessions_since(spark=spark, source=source, first_day=date(2026, 12, 9))
 
     assert sorted(row.user_session for row in sessions.collect()) == ["first-day", "today"]
 
 
 def test_sessions_since_without_events_is_none(spark, tmp_path):
-    assert sessions_since(spark, str(tmp_path / "events"), first_day=date(2026, 12, 9)) is None
+    assert (
+        sessions_since(spark=spark, source=str(tmp_path / "events"), first_day=date(2026, 12, 9))
+        is None
+    )
 
 
 def test_sessions_since_a_table_written_without_events_is_none(spark, tmp_path):
@@ -47,4 +50,4 @@ def test_sessions_since_a_table_written_without_events_is_none(spark, tmp_path):
     source = str(tmp_path / "events")
     spark.createDataFrame([], EVENTS_DDL).write.partitionBy("event_date").parquet(source)
 
-    assert sessions_since(spark, source, first_day=date(2026, 12, 9)) is None
+    assert sessions_since(spark=spark, source=source, first_day=date(2026, 12, 9)) is None

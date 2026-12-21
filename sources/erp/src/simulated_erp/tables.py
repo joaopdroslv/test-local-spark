@@ -193,14 +193,21 @@ def suppliers(spark: SparkSession) -> DataFrame:
 
 def products(catalog: DataFrame, categories: DataFrame) -> DataFrame:
     """The ERP's products: supplier, unit cost, weight and package dimensions."""
-    margin = _between("margin_min", "margin_max", _draw("margin", "product_id"))
+    margin = _between(
+        low="margin_min", high="margin_max", draw=_draw(salt="margin", key="product_id")
+    )
     # to the gram: each product its own weight, even in a narrow range (phones: 150-250 g)
-    weight = F.round(_between("weight_min_kg", "weight_max_kg", _draw("weight", "product_id")), 3)
+    weight = F.round(
+        _between(
+            low="weight_min_kg", high="weight_max_kg", draw=_draw(salt="weight", key="product_id")
+        ),
+        3,
+    )
     # A box of the product's volume, its sides 1.0-1.8x and 0.6-1.0x the side of a cube
     volume_cm3 = F.col("weight_kg") / F.col("density_kg_per_l") * 1000
     cube_side = F.pow(volume_cm3, 1 / 3)
-    length = cube_side * (1.0 + 0.8 * _draw("length", "product_id"))
-    width = cube_side * (0.6 + 0.4 * _draw("width", "product_id"))
+    length = cube_side * (1.0 + 0.8 * _draw(salt="length", key="product_id"))
+    width = cube_side * (0.6 + 0.4 * _draw(salt="width", key="product_id"))
     supplier_key = F.coalesce(F.col("brand"), F.col("product_id").cast("string"))
     return (
         catalog.join(F.broadcast(categories.drop("category_code")), "category_id")

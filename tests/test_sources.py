@@ -34,7 +34,7 @@ def erp_db(tmp_path):
 
 
 def test_bigint_ids_are_read_as_bigint(spark, erp_db):
-    products = read_erp_table(spark, erp_db, "products")
+    products = read_erp_table(spark=spark, db_path=erp_db, table="products")
 
     assert products.schema.simpleString() == (
         "struct<product_id:bigint,category_id:bigint,brand:string,unit_cost:decimal(10,2)>"
@@ -43,7 +43,7 @@ def test_bigint_ids_are_read_as_bigint(spark, erp_db):
 
 
 def test_products_are_read_in_parallel_without_losing_rows(spark, erp_db):
-    products = read_erp_table(spark, erp_db, "products")
+    products = read_erp_table(spark=spark, db_path=erp_db, table="products")
 
     assert products.rdd.getNumPartitions() == 4
     assert products.count() == 21
@@ -51,7 +51,7 @@ def test_products_are_read_in_parallel_without_losing_rows(spark, erp_db):
 
 
 def test_small_tables_are_read_in_one_go(spark, erp_db):
-    suppliers = read_erp_table(spark, erp_db, "suppliers")
+    suppliers = read_erp_table(spark=spark, db_path=erp_db, table="suppliers")
 
     assert suppliers.rdd.getNumPartitions() == 1
     assert_df_equality(
@@ -79,4 +79,4 @@ def test_an_empty_table_is_read_without_bounds(spark, tmp_path):
     conn.execute("CREATE TABLE products (product_id BIGINT PRIMARY KEY, category_id BIGINT)")
     conn.close()
 
-    assert read_erp_table(spark, str(path), "products").count() == 0
+    assert read_erp_table(spark=spark, db_path=str(path), table="products").count() == 0

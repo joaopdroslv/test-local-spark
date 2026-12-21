@@ -144,14 +144,14 @@ def load_settings() -> Settings:
     starts (and tests can change it), not once at import time.
     """
     return Settings(
-        data_dir=_env("DATA_DIR", "data").rstrip("/"),
-        driver_memory=_env("DRIVER_MEMORY", "4g"),
-        spark_master=_env("SPARK_MASTER", "") or None,
-        log_level=_env("LOG_LEVEL", "INFO").upper(),
-        spark_log_level=_env("SPARK_LOG_LEVEL", "WARN").upper(),
-        spark_jars=_env("SPARK_JARS", ""),
-        lake_endpoint=_env("LAKE_ENDPOINT", DEFAULT_LAKE_ENDPOINT).rstrip("/"),
-        lake_access_key=_env("LAKE_ACCESS_KEY", "sales-pipeline"),
-        lake_secret_key=_env("LAKE_SECRET_KEY", "sales-pipeline-secret"),
-        user_hash_salt=_env("USER_HASH_SALT", "sales-pipeline-user-salt"),
+        data_dir=_env(name="DATA_DIR", default="data").rstrip("/"),
+        driver_memory=_env(name="DRIVER_MEMORY", default="4g"),
+        spark_master=_env(name="SPARK_MASTER", default="") or None,
+        log_level=_env(name="LOG_LEVEL", default="INFO").upper(),
+        spark_log_level=_env(name="SPARK_LOG_LEVEL", default="WARN").upper(),
+        spark_jars=_env(name="SPARK_JARS", default=""),
+        lake_endpoint=_env(name="LAKE_ENDPOINT", default=DEFAULT_LAKE_ENDPOINT).rstrip("/"),
+        lake_access_key=_env(name="LAKE_ACCESS_KEY", default="sales-pipeline"),
+        lake_secret_key=_env(name="LAKE_SECRET_KEY", default="sales-pipeline-secret"),
+        user_hash_salt=_env(name="USER_HASH_SALT", default="sales-pipeline-user-salt"),
     )

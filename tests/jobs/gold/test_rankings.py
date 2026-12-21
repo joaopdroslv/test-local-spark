@@ -30,7 +30,7 @@ def test_purchases_of_months_reads_whole_months(spark, tmp_path, job):
     source = str(tmp_path / "purchases")
     days = [date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 17), date(2026, 12, 18)]
     spark.createDataFrame(
-        [purchase(str(n), day) for n, day in enumerate(days)], PURCHASES_DDL
+        [purchase(event_id=str(n), day=day) for n, day in enumerate(days)], PURCHASES_DDL
     ).write.partitionBy("event_date").parquet(source)
 
     # A window starting on Dec 17 rebuilds December: every purchase of December, none before

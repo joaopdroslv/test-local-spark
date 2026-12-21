@@ -93,7 +93,7 @@ def main(argv: list[str] | None = None) -> None:
     dest_dir = Path(args.dest or settings.rees46_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     for name in args.files or FILES:
-        download(name, dest_dir)
+        download(name=name, dest_dir=dest_dir)
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@ def purchases_of_months(spark: SparkSession, source: str, first_day: date) -> Da
     From the first day of `first_day`'s month: a month is ranked from all its purchases. A
     filter on the partition column, so older days are never opened.
     """
-    purchases = lake.read_table(spark, source)
+    purchases = lake.read_table(spark=spark, uri=source)
     if purchases is None:
         return None
     return purchases.filter(F.col("event_date") >= F.lit(first_day.replace(day=1)))
@@ -86,21 +86,23 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.gold_top_products_uri
     first_month = window.first_day(args.days).replace(day=1)
 
-    with build_spark("gold-top-products", settings) as spark:
+    with build_spark(app_name="gold-top-products", settings=settings) as spark:
         start = time.time()
-        purchases = purchases_of_months(spark, source, first_month)
+        purchases = purchases_of_months(spark=spark, source=source, first_day=first_month)
         if purchases is None:
             logger.info("No purchases in %s yet", source)
             return
-        top = top_products(purchases, args.top)
+        top = top_products(purchases=purchases, top=args.top)
         # Replaces the months built, one file per month
-        lake.overwrite_partitions(top, target, "month")
+        lake.overwrite_partitions(df=top, uri=target, column="month")
         logger.info("Wrote %s, months since %s (%.1fs)", target, first_month, time.time() - start)
 
-        written = lake.read_back(spark, target, top.schema, "month", first_month)
+        written = lake.read_back(
+            spark=spark, uri=target, schema=top.schema, column="month", first=first_month
+        )
         log_summary(written)
         # One row per product and month: else the table is wrong, and the job fails
-        check_unique(written, KEY, target)
+        check_unique(table=written, key=KEY, name=target)
 
 
 if __name__ == "__main__":

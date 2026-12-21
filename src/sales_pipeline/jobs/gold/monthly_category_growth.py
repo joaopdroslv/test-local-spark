@@ -46,7 +46,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def read_daily_sales(spark: SparkSession, source: str) -> DataFrame | None:
     """Every day of the gold daily sales in `source`; None if there are no sales yet (no
     table, or one without data files, whose schema plain Parquet can't tell)."""
-    return lake.read_table(spark, source)
+    return lake.read_table(spark=spark, uri=source)
 
 
 def log_summary(written: DataFrame) -> None:
@@ -69,20 +69,20 @@ def main(argv: list[str] | None = None) -> None:
     source = args.input or settings.gold_daily_sales_uri
     target = args.output or settings.gold_monthly_category_growth_uri
 
-    with build_spark("gold-monthly-category-growth", settings) as spark:
+    with build_spark(app_name="gold-monthly-category-growth", settings=settings) as spark:
         start = time.time()
-        daily = read_daily_sales(spark, source)
+        daily = read_daily_sales(spark=spark, source=source)
         if daily is None:
             logger.info("No sales in %s yet", source)
             return
         growth = monthly_category_growth(daily)
-        lake.overwrite(growth, target)
+        lake.overwrite(df=growth, uri=target)
         logger.info("Wrote %s (%.1fs)", target, time.time() - start)
 
-        written = lake.read_back(spark, target, growth.schema)
+        written = lake.read_back(spark=spark, uri=target, schema=growth.schema)
         log_summary(written)
         # One row per month and category: else the table is wrong, and the job fails
-        check_unique(written, KEY, target)
+        check_unique(table=written, key=KEY, name=target)
 
 
 if __name__ == "__main__":

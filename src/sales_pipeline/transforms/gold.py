@@ -118,7 +118,7 @@ def top_products(purchases: DataFrame, top: int = 10) -> DataFrame:
             "revenue",
         )
     )
-    return ranked(totals, ["month", "category_l1"], top)
+    return ranked(totals=totals, within=["month", "category_l1"], top=top)
 
 
 def top_customers(purchases: DataFrame, top: int = 100) -> DataFrame:
@@ -133,4 +133,4 @@ def top_customers(purchases: DataFrame, top: int = 100) -> DataFrame:
         F.sum("price").alias("revenue"),
         F.count_distinct("product_id").alias("products"),
     )
-    return ranked(totals, ["month"], top)
+    return ranked(totals=totals, within=["month"], top=top)

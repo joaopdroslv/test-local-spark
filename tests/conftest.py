@@ -35,7 +35,7 @@ def spark(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SparkSession]:
         lake_secret_key="test",
         user_hash_salt="test",
     )
-    session = build_spark("sales-pipeline-tests", settings)
+    session = build_spark(app_name="sales-pipeline-tests", settings=settings)
 
     # The default 200 shuffle partitions would run 200 tasks per groupBy over a handful of
     # rows; 1 keeps each test fast

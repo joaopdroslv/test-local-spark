@@ -56,7 +56,7 @@ def purchases_since(spark: SparkSession, source: str, first_day: date) -> DataFr
     Reads the events from the day before `first_day` on (a filter on the partition column:
     older days are never opened), so a purchase sees the start of a visit begun that day.
     """
-    events = lake.read_table(spark, source)
+    events = lake.read_table(spark=spark, uri=source)
     if events is None:
         return None
     recent = events.filter(F.col("event_date") >= F.lit(first_day - timedelta(days=1)))
@@ -82,20 +82,22 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.silver_purchases_uri
     first_day = window.first_day(args.days)
 
-    with build_spark("silver-purchases", settings) as spark:
+    with build_spark(app_name="silver-purchases", settings=settings) as spark:
         start = time.time()
-        purchases = purchases_since(spark, source, first_day)
+        purchases = purchases_since(spark=spark, source=source, first_day=first_day)
         if purchases is None:
             logger.info("Nothing in %s yet", source)
             return
         # Replaces the days built, one file per day
-        lake.overwrite_partitions(purchases, target, "event_date")
+        lake.overwrite_partitions(df=purchases, uri=target, column="event_date")
         logger.info("Wrote %s, purchases since %s (%.1fs)", target, first_day, time.time() - start)
 
-        written = lake.read_back(spark, target, purchases.schema, "event_date", first_day)
+        written = lake.read_back(
+            spark=spark, uri=target, schema=purchases.schema, column="event_date", first=first_day
+        )
         log_summary(written)
         # The key, unique in what was written: else the table is wrong, and the job fails
-        check_unique(written, KEY, target)
+        check_unique(table=written, key=KEY, name=target)
 
 
 if __name__ == "__main__":

@@ -242,7 +242,9 @@ def test_duplicate_keys_lists_each_shared_value_once_with_its_rows(spark):
     )
 
     expected = spark.createDataFrame([("a", 2), ("b", 3)], "session_id string, rows bigint")
-    assert_df_equality(duplicate_keys(table, ["session_id"]), expected, ignore_nullable=True)
+    assert_df_equality(
+        duplicate_keys(table=table, key=["session_id"]), expected, ignore_nullable=True
+    )
 
 
 def test_a_key_of_several_columns_is_shared_only_when_all_are_equal(spark):
@@ -254,14 +256,14 @@ def test_a_key_of_several_columns_is_shared_only_when_all_are_equal(spark):
         [("b", "u1", 2)], "session_id string, user_hash string, rows bigint"
     )
     assert_df_equality(
-        duplicate_keys(table, ["session_id", "user_hash"]), expected, ignore_nullable=True
+        duplicate_keys(table=table, key=["session_id", "user_hash"]), expected, ignore_nullable=True
     )
 
 
 def test_two_null_keys_are_a_duplicate(spark):
     table = spark.createDataFrame([(None, "u1", 1), (None, "u2", 2)], TABLE_DDL)
 
-    assert [row.asDict() for row in duplicate_keys(table, ["session_id"]).collect()] == [
+    assert [row.asDict() for row in duplicate_keys(table=table, key=["session_id"]).collect()] == [
         {"session_id": None, "rows": 2}
     ]
 
@@ -269,20 +271,22 @@ def test_two_null_keys_are_a_duplicate(spark):
 def test_check_unique_passes_on_unique_keys(spark):
     table = spark.createDataFrame([("a", "u1", 1), ("b", "u1", 2)], TABLE_DDL)
 
-    check_unique(table, ["session_id"], "s3a://silver/sessions")  # no exception
+    check_unique(table=table, key=["session_id"], name="s3a://silver/sessions")  # no exception
 
 
 def test_check_unique_logs_the_check(spark, caplog):
     table = spark.createDataFrame([("a", "u1", 1)], TABLE_DDL)
 
     with caplog.at_level(logging.INFO, logger="sales_pipeline.quality.checks"):
-        check_unique(table, ["session_id", "user_hash"], "s3a://silver/sessions")
+        check_unique(table=table, key=["session_id", "user_hash"], name="s3a://silver/sessions")
 
     assert caplog.messages == ["Checked s3a://silver/sessions: one row per session_id, user_hash"]
 
 
 def test_check_unique_on_an_empty_table_passes(spark):
-    check_unique(spark.createDataFrame([], TABLE_DDL), ["session_id"], "s3a://silver/sessions")
+    check_unique(
+        table=spark.createDataFrame([], TABLE_DDL), key=["session_id"], name="s3a://silver/sessions"
+    )
 
 
 def test_check_unique_says_which_table_how_many_values_and_shows_them(spark):
@@ -292,7 +296,7 @@ def test_check_unique_says_which_table_how_many_values_and_shows_them(spark):
     )
 
     with pytest.raises(DuplicateKeyError) as error:
-        check_unique(table, ["session_id"], "s3a://silver/sessions")
+        check_unique(table=table, key=["session_id"], name="s3a://silver/sessions")
 
     assert str(error.value) == (
         "s3a://silver/sessions: 2 values of ['session_id'] in more than one row, "
@@ -305,7 +309,7 @@ def test_check_unique_shows_only_the_first_five(spark):
     table = spark.createDataFrame([(key, "u1", 1) for key in keys * 2], TABLE_DDL)
 
     with pytest.raises(DuplicateKeyError) as error:
-        check_unique(table, ["session_id"], "t")
+        check_unique(table=table, key=["session_id"], name="t")
 
     message = str(error.value)
     assert message.startswith("t: 7 values of ['session_id'] in more than one row, e.g. ")

@@ -56,7 +56,7 @@ def sales_since(spark: SparkSession, source: str, first_day: date) -> DataFrame 
     one the purchases job wrote before the first purchase, without data files, whose schema
     plain Parquet can't tell (UNABLE_TO_INFER_SCHEMA).
     """
-    purchases = lake.read_table(spark, source)
+    purchases = lake.read_table(spark=spark, uri=source)
     if purchases is None:
         return None
     return daily_sales(purchases.filter(F.col("event_date") >= F.lit(first_day)))
@@ -81,20 +81,22 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.gold_daily_sales_uri
     first_day = window.first_day(args.days)
 
-    with build_spark("gold-daily-sales", settings) as spark:
+    with build_spark(app_name="gold-daily-sales", settings=settings) as spark:
         start = time.time()
-        sales = sales_since(spark, source, first_day)
+        sales = sales_since(spark=spark, source=source, first_day=first_day)
         if sales is None:
             logger.info("No purchases in %s yet", source)
             return
         # Replaces the days built, one file per day
-        lake.overwrite_partitions(sales, target, "sale_date")
+        lake.overwrite_partitions(df=sales, uri=target, column="sale_date")
         logger.info("Wrote %s, sales since %s (%.1fs)", target, first_day, time.time() - start)
 
-        written = lake.read_back(spark, target, sales.schema, "sale_date", first_day)
+        written = lake.read_back(
+            spark=spark, uri=target, schema=sales.schema, column="sale_date", first=first_day
+        )
         log_summary(written)
         # One row per day, category and brand: else the table is wrong, and the job fails
-        check_unique(written, KEY, target)
+        check_unique(table=written, key=KEY, name=target)
 
 
 if __name__ == "__main__":

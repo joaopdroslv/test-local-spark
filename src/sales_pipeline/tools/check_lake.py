@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> None:
     target = settings.lake_uri(args.bucket, f"_lake_check-{uuid.uuid4().hex[:12]}")
     logger.info("Lake endpoint: %s | target: %s", settings.lake_endpoint, target)
 
-    spark = build_spark("check-lake", settings)
+    spark = build_spark(app_name="check-lake", settings=settings)
     try:
         expected = spark.range(ROWS).withColumn("square", F.col("id") * F.col("id"))
 
@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> None:
         expected.repartition(4).write.mode("error").parquet(target)
         logger.info("Write: %s rows in %.1fs", ROWS, time.time() - start)
 
-        files = lake.list_files(spark, target)
+        files = lake.list_files(spark=spark, uri=target)
         logger.info(
             "List: %s files (%s)", len(files), ", ".join(f.rsplit("/", 1)[1] for f in files)
         )
@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> None:
         logger.info("Lake check OK")
     finally:
         if not args.keep:
-            lake.delete(spark, target)
+            lake.delete(spark=spark, uri=target)
             logger.info("Cleanup: deleted %s", target)
         spark.stop()
 

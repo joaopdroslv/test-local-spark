@@ -257,7 +257,7 @@ def test_top_products_ranks_each_month_within_each_department(spark, make_purcha
     phone_labels = ("electronics.smartphone", "electronics", "samsung")
     tv_labels = ("electronics.video.tv", "electronics", "samsung")
     assert_df_equality(
-        top_products(purchases, top=2),
+        top_products(purchases=purchases, top=2),
         spark.createDataFrame(
             [
                 (DEC, 1, *phone_labels, 2, Decimal("600.00"), 1),
@@ -275,7 +275,7 @@ def test_top_products_ranks_each_month_within_each_department(spark, make_purcha
 def test_top_products_keeps_only_the_top(make_purchases):
     purchases = make_purchases(*[{"product_id": n, "price": Decimal(n)} for n in range(1, 6)])
 
-    rows = top_products(purchases, top=3).orderBy("rank").collect()
+    rows = top_products(purchases=purchases, top=3).orderBy("rank").collect()
 
     assert [(row.product_id, row.rank) for row in rows] == [(5, 1), (4, 2), (3, 3)]
 
@@ -294,7 +294,7 @@ def test_top_products_ties_share_a_place(make_purchases, prices, expected):
         *[{"product_id": n, "price": Decimal(price)} for n, price in enumerate(prices, start=1)]
     )
 
-    rows = top_products(purchases, top=2).orderBy("rank", "product_id").collect()
+    rows = top_products(purchases=purchases, top=2).orderBy("rank", "product_id").collect()
 
     assert [(row.product_id, row.rank) for row in rows] == expected
 
@@ -323,7 +323,7 @@ def test_top_customers_ranks_each_month(spark, make_purchases):
     )
 
     assert_df_equality(
-        top_customers(purchases, top=2),
+        top_customers(purchases=purchases, top=2),
         spark.createDataFrame(
             [
                 (DEC, b, 1, Decimal("400.00"), 1, 1),
@@ -343,6 +343,6 @@ def test_top_customers_keeps_only_the_top_with_ties(make_purchases):
         *[{"user_hash": f"{n}" * 64, "price": Decimal(price)} for n, price in enumerate(prices)]
     )
 
-    rows = top_customers(purchases, top=2).orderBy("rank", "user_hash").collect()
+    rows = top_customers(purchases=purchases, top=2).orderBy("rank", "user_hash").collect()
 
     assert [(row.user_hash[0], row.rank) for row in rows] == [("0", 1), ("1", 2), ("2", 2)]

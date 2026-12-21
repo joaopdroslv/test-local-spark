@@ -87,7 +87,9 @@ def test_a_producer_batch_reads_exactly_with_the_schema(spark, tmp_path):
     ]
     event_time = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
     sent_at = datetime(2026, 12, 10, 15, 1, tzinfo=UTC)
-    batch = encode_batch([to_event(row, event_time, sent_at) for row in rows])
+    batch = encode_batch(
+        [to_event(row=row, event_time=event_time, sent_at=sent_at) for row in rows]
+    )
     (tmp_path / "batch.jsonl.gz").write_bytes(batch)
     assert gzip.decompress(batch).count(b"\n") == 2
 

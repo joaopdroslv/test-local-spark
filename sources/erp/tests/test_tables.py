@@ -91,15 +91,20 @@ def test_categories_take_the_most_specific_rule(spark):
     expected = spark.createDataFrame(
         [
             row(
-                1,
-                "appliances.kitchen.refrigerators",
-                "appliances",
-                "appliances.kitchen.refrigerators",
+                category_id=1,
+                code="appliances.kitchen.refrigerators",
+                department="appliances",
+                rule="appliances.kitchen.refrigerators",
             ),
-            row(2, "appliances.kitchen.kettle", "appliances", "appliances"),
-            row(3, "electronics", "electronics", "electronics"),
-            row(4, "electronicsx.thing", "electronicsx", ""),
-            row(5, None, "unknown", ""),
+            row(
+                category_id=2,
+                code="appliances.kitchen.kettle",
+                department="appliances",
+                rule="appliances",
+            ),
+            row(category_id=3, code="electronics", department="electronics", rule="electronics"),
+            row(category_id=4, code="electronicsx.thing", department="electronicsx", rule=""),
+            row(category_id=5, code=None, department="unknown", rule=""),
         ],
         "category_id long, category_code string, department string, margin_min double, "
         "margin_max double, weight_min_kg double, weight_max_kg double, density_kg_per_l double",
@@ -119,7 +124,7 @@ def erp_products(spark):
         CATALOG_DDL,
     )
     cats = categories(catalog)
-    rows = products(catalog, cats).orderBy("product_id").collect()
+    rows = products(catalog=catalog, categories=cats).orderBy("product_id").collect()
     ranges = {r.category_id: r for r in cats.collect()}
     prices = {r.product_id: r.list_price for r in catalog.collect()}
     return rows, ranges, prices
@@ -159,7 +164,7 @@ def test_products_are_deterministic(spark, erp_products):
         [(3, 2, "furniture.living_room.sofa", None, Decimal("900.00"))], CATALOG_DDL
     )
 
-    again = products(catalog, categories(catalog)).collect()
+    again = products(catalog=catalog, categories=categories(catalog)).collect()
 
     # the same product, rebuilt alone in another DataFrame, gets the same values
     assert again == [p for p in rows if p.product_id == 3]

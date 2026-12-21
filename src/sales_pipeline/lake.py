@@ -60,7 +60,7 @@ def _filesystem(spark: SparkSession, uri: str):
 
 def list_files(spark: SparkSession, uri: str) -> list[str]:
     """URIs of the files under `uri`, recursively, sorted."""
-    path, fs = _filesystem(spark, uri)
+    path, fs = _filesystem(spark=spark, uri=uri)
     files = []
     iterator = fs.listFiles(path, True)
     while iterator.hasNext():
@@ -70,7 +70,7 @@ def list_files(spark: SparkSession, uri: str) -> list[str]:
 
 def delete(spark: SparkSession, uri: str) -> bool:
     """Delete `uri` and everything under it. True if something was deleted."""
-    path, fs = _filesystem(spark, uri)
+    path, fs = _filesystem(spark=spark, uri=uri)
     return bool(fs.delete(path, True))
 
 

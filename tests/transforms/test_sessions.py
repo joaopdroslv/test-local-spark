@@ -91,7 +91,9 @@ def visit(start, end, **counts):
         "converted": False,
         "session_date": start.date(),
     } | counts
-    row["session_id"] = session_id(row["user_hash"], row["user_session"], start)
+    row["session_id"] = session_id(
+        user_hash=row["user_hash"], user_session=row["user_session"], start=start
+    )
     return row
 
 
@@ -123,8 +125,8 @@ def test_a_visit_counts_its_events_by_type(spark, make_events):
         spark,
         to_sessions(events),
         visit(
-            at(0),
-            at(5),
+            start=at(0),
+            end=at(5),
             events=6,
             views=1,
             carts=2,
@@ -139,13 +141,13 @@ def test_a_visit_counts_its_events_by_type(spark, make_events):
 def test_a_visit_without_purchases_made_zero(spark, make_events):
     events = make_events({"event_time": at(0)}, {"event_time": at(2), "event_type": "cart"})
 
-    assert_sessions(spark, to_sessions(events), visit(at(0), at(2), events=2, carts=1))
+    assert_sessions(spark, to_sessions(events), visit(start=at(0), end=at(2), events=2, carts=1))
 
 
 def test_thirty_minutes_without_an_event_do_not_end_a_visit(spark, make_events):
     events = make_events({"event_time": at(0)}, {"event_time": at(30)})
 
-    assert_sessions(spark, to_sessions(events), visit(at(0), at(30), events=2, views=2))
+    assert_sessions(spark, to_sessions(events), visit(start=at(0), end=at(30), events=2, views=2))
 
 
 def test_more_than_thirty_minutes_without_an_event_start_a_new_visit(spark, make_events):
@@ -162,9 +164,9 @@ def test_more_than_thirty_minutes_without_an_event_start_a_new_visit(spark, make
     assert_sessions(
         spark,
         to_sessions(events),
-        visit(at(0), at(29), events=2, views=2),
-        visit(later, later),
-        visit(at(3 * 24 * 60), at(3 * 24 * 60)),
+        visit(start=at(0), end=at(29), events=2, views=2),
+        visit(start=later, end=later),
+        visit(start=at(3 * 24 * 60), end=at(3 * 24 * 60)),
     )
 
 
@@ -183,17 +185,17 @@ def test_each_user_and_each_session_has_its_own_visits(spark, make_events):
     assert_sessions(
         spark,
         to_sessions(events),
-        visit(at(0), at(0)),
-        visit(at(40), at(40)),
-        visit(at(20), at(20), user_hash=other_user),
-        visit(at(25), at(25), user_session=other_session),
+        visit(start=at(0), end=at(0)),
+        visit(start=at(40), end=at(40)),
+        visit(start=at(20), end=at(20), user_hash=other_user),
+        visit(start=at(25), end=at(25), user_session=other_session),
     )
 
 
 def test_events_without_a_session_belong_to_no_visit(spark, make_events):
     events = make_events({"event_time": at(0)}, {"event_time": at(1), "user_session": None})
 
-    assert_sessions(spark, to_sessions(events), visit(at(0), at(0)))
+    assert_sessions(spark, to_sessions(events), visit(start=at(0), end=at(0)))
 
 
 def test_a_visit_belongs_to_the_day_it_started(spark, make_events):
@@ -207,7 +209,7 @@ def test_a_visit_belongs_to_the_day_it_started(spark, make_events):
     assert_sessions(
         spark,
         to_sessions(events),
-        visit(before_midnight, after_midnight, events=2, views=2),
+        visit(start=before_midnight, end=after_midnight, events=2, views=2),
     )
 
 

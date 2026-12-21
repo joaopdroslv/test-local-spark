@@ -57,7 +57,7 @@ def sessions_since(spark: SparkSession, source: str, first_day: date) -> DataFra
     Reads the events from the day before `first_day` on (a filter on the partition column:
     older days are never opened), so the visits started then are whole and can be told apart.
     """
-    events = lake.read_table(spark, source)
+    events = lake.read_table(spark=spark, uri=source)
     if events is None:
         return None
     recent = events.filter(F.col("event_date") >= F.lit(first_day - timedelta(days=1)))
@@ -81,20 +81,22 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.silver_sessions_uri
     first_day = window.first_day(args.days)
 
-    with build_spark("silver-sessions", settings) as spark:
+    with build_spark(app_name="silver-sessions", settings=settings) as spark:
         start = time.time()
-        sessions = sessions_since(spark, source, first_day)
+        sessions = sessions_since(spark=spark, source=source, first_day=first_day)
         if sessions is None:
             logger.info("Nothing in %s yet", source)
             return
         # Replaces the days built, one file per day
-        lake.overwrite_partitions(sessions, target, "session_date")
+        lake.overwrite_partitions(df=sessions, uri=target, column="session_date")
         logger.info("Wrote %s, visits since %s (%.1fs)", target, first_day, time.time() - start)
 
-        written = lake.read_back(spark, target, sessions.schema, "session_date", first_day)
+        written = lake.read_back(
+            spark=spark, uri=target, schema=sessions.schema, column="session_date", first=first_day
+        )
         log_summary(written)
         # The key, unique in what was written: else the table is wrong, and the job fails
-        check_unique(written, KEY, target)
+        check_unique(table=written, key=KEY, name=target)
 
 
 if __name__ == "__main__":

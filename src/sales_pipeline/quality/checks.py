@@ -119,7 +119,7 @@ def check_unique(table: DataFrame, key: list[str], name: str) -> None:
 
     `name` says which table, in the messages; the error shows the first duplicates.
     """
-    duplicates = duplicate_keys(table, key)
+    duplicates = duplicate_keys(table=table, key=key)
     first = duplicates.limit(5).collect()  # a few rows
     if first:
         examples = ", ".join(str(row.asDict()) for row in first)

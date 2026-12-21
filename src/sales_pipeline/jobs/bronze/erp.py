@@ -45,18 +45,22 @@ def main(argv: list[str] | None = None) -> None:
     target = args.output or settings.bronze_erp_uri
     snapshot_date = datetime.now(UTC).date()
 
-    with build_spark("bronze-erp", settings) as spark:
+    with build_spark(app_name="bronze-erp", settings=settings) as spark:
         for table in ERP_TABLES:
             start = time.time()
             snapshot = (
-                read_erp_table(spark, db_path, table)
+                read_erp_table(spark=spark, db_path=db_path, table=table)
                 .withColumn("_snapshot_date", F.lit(snapshot_date))
                 .withColumn("_ingested_at", F.current_timestamp())
             )
-            lake.overwrite_partitions(snapshot, f"{target}/{table}", "_snapshot_date")
+            lake.overwrite_partitions(df=snapshot, uri=f"{target}/{table}", column="_snapshot_date")
             # Today's is the latest snapshot: from today on is today's only
             written = lake.read_back(
-                spark, f"{target}/{table}", snapshot.schema, "_snapshot_date", snapshot_date
+                spark=spark,
+                uri=f"{target}/{table}",
+                schema=snapshot.schema,
+                column="_snapshot_date",
+                first=snapshot_date,
             )
             logger.info(
                 "%s: %s rows -> %s/%s/_snapshot_date=%s (%.1fs)",

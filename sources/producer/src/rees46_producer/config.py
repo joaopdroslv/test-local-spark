@@ -40,12 +40,14 @@ class Settings:
 def load_settings() -> Settings:
     """Read the settings from the environment (when the producer starts, not at import)."""
     return Settings(
-        source_dir=_env("SOURCE_DIR", "data/source/rees46"),
-        state_path=_env("STATE_PATH", "data/producer/state.json"),
-        speedup=float(_env("SPEEDUP", "1")),
-        flush_interval_seconds=float(_env("FLUSH_INTERVAL_SECONDS", "60")),
-        lake_endpoint=_env("LAKE_ENDPOINT", "http://host.docker.internal:9100").rstrip("/"),
-        lake_access_key=_env("LAKE_ACCESS_KEY", "sales-pipeline"),
-        lake_secret_key=_env("LAKE_SECRET_KEY", "sales-pipeline-secret"),
-        log_level=_env("LOG_LEVEL", "INFO").upper(),
+        source_dir=_env(name="SOURCE_DIR", default="data/source/rees46"),
+        state_path=_env(name="STATE_PATH", default="data/producer/state.json"),
+        speedup=float(_env(name="SPEEDUP", default="1")),
+        flush_interval_seconds=float(_env(name="FLUSH_INTERVAL_SECONDS", default="60")),
+        lake_endpoint=_env(name="LAKE_ENDPOINT", default="http://host.docker.internal:9100").rstrip(
+            "/"
+        ),
+        lake_access_key=_env(name="LAKE_ACCESS_KEY", default="sales-pipeline"),
+        lake_secret_key=_env(name="LAKE_SECRET_KEY", default="sales-pipeline-secret"),
+        log_level=_env(name="LOG_LEVEL", default="INFO").upper(),
     )

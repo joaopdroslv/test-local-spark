@@ -43,7 +43,7 @@ def test_purchases_since_rebuilds_the_window_with_whole_visits(spark, tmp_path):
         EVENTS_DDL,
     ).write.partitionBy("event_date").parquet(source)
 
-    purchases = purchases_since(spark, source, first_day=date(2026, 12, 9))
+    purchases = purchases_since(spark=spark, source=source, first_day=date(2026, 12, 9))
 
     assert sorted(
         (row.event_id, row.seconds_into_session, row.carted_before) for row in purchases.collect()
@@ -51,7 +51,10 @@ def test_purchases_since_rebuilds_the_window_with_whole_visits(spark, tmp_path):
 
 
 def test_purchases_since_without_events_is_none(spark, tmp_path):
-    assert purchases_since(spark, str(tmp_path / "events"), first_day=date(2026, 12, 9)) is None
+    assert (
+        purchases_since(spark=spark, source=str(tmp_path / "events"), first_day=date(2026, 12, 9))
+        is None
+    )
 
 
 def test_purchases_since_a_table_written_without_events_is_none(spark, tmp_path):
@@ -59,4 +62,4 @@ def test_purchases_since_a_table_written_without_events_is_none(spark, tmp_path)
     source = str(tmp_path / "events")
     spark.createDataFrame([], EVENTS_DDL).write.partitionBy("event_date").parquet(source)
 
-    assert purchases_since(spark, source, first_day=date(2026, 12, 9)) is None
+    assert purchases_since(spark=spark, source=source, first_day=date(2026, 12, 9)) is None

@@ -101,25 +101,29 @@ def main(argv: list[str] | None = None) -> None:
     # Arrival days are UTC (the producer names the folders after sent_at in UTC)
     first_day = window.first_day(args.days)
 
-    with build_spark("bronze-events", settings) as spark:
+    with build_spark(app_name="bronze-events", settings=settings) as spark:
         start = time.time()
-        lines = read_landing(spark, source, first_day)
+        lines = read_landing(spark=spark, source=source, first_day=first_day)
         if lines is None:
             logger.info("Nothing in %s yet", source)
             return
         lines, lines_seen = counted(lines)
-        bronze = to_bronze(lines, F.current_timestamp())
+        bronze = to_bronze(lines=lines, ingested_at=F.current_timestamp())
         # Replaces the arrival days read, one file per day (~1.4M events at real time)
-        lake.overwrite_partitions(bronze, target, "_landing_date")
+        lake.overwrite_partitions(df=bronze, uri=target, column="_landing_date")
         logger.info(
             "Wrote %s, arrival days since %s (%.1fs)", target, first_day, time.time() - start
         )
         # Read back from bronze: cheap (Parquet, not gzipped JSON)
-        written = lake.read_back(spark, target, bronze.schema, "_landing_date", first_day)
+        written = lake.read_back(
+            spark=spark, uri=target, schema=bronze.schema, column="_landing_date", first=first_day
+        )
         log_summary(written)
         # Every line read is a bronze row: else lines were lost (or doubled), and the job fails
         reconcile(
-            lines_seen.get["rows"], "landing lines read", {f"rows in {target}": written.count()}
+            rows_in=lines_seen.get["rows"],
+            read="landing lines read",
+            rows_out={f"rows in {target}": written.count()},
         )
 
 

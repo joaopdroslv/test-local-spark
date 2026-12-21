@@ -55,11 +55,11 @@ def to_silver_events(bronze: DataFrame) -> DataFrame:
     """Bronze event rows -> silver events (no particular order)."""
     valid = with_failures(bronze).filter(F.size("_failures") == 0)
     # Re-sent: the copies share the event_id; keep the first delivered
-    once = keep_first(valid, ["event_id"], ["sent_at", "_source_file"])
+    once = keep_first(df=valid, key=["event_id"], order=["sent_at", "_source_file"])
     # Source duplicates: no shared id, only the same content. Compared field by field rather
     # than by a hash of the fields: exact, and nothing to store (a stored hash pays off when
     # comparing with rows of other tables or runs, e.g. MERGE in TODO 7.3)
-    unique = keep_first(once, CONTENT_COLUMNS, ["sent_at", "event_id"])
+    unique = keep_first(df=once, key=CONTENT_COLUMNS, order=["sent_at", "event_id"])
     return unique.select(
         *EVENT_COLUMNS,
         "_source_file",

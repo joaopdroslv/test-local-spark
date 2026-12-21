@@ -200,7 +200,7 @@ def test_top_values_ranks_by_events_with_share_of_all_events(spark, make_raw):
         {"user_id": "9"},
     )
 
-    result = top_values(parse_events(raw), "user_id", n=2)
+    result = top_values(events=parse_events(raw), column="user_id", n=2)
 
     expected = spark.createDataFrame(
         [(7, 3, 50.0), (8, 2, 33.333)], "user_id long, events long, pct double"
