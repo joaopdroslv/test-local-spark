@@ -41,5 +41,24 @@ RUN set -e; \
     curl -fsSL "https://repo1.maven.org/maven2/$path" -o "$(basename "$path")"; \
     echo "$(curl -fsSL "https://repo1.maven.org/maven2/$path.sha1")  $(basename "$path")" \
         | sha1sum -c -
+# Delta Lake, the lake's table format (TODO Step 7). Its own layer too. The artifact is built
+# for one Spark minor version (delta-spark_<spark>_<scala>): DELTA_SPARK must be PySpark's
+# major.minor (4.2 in uv.lock), and changes with it. Only delta-spark and delta-storage: the
+# other dependencies its POM declares (Delta Kernel, the Unity Catalog client) aren't needed
+# for tables by path, and Ivy would also add older copies of jars Spark already ships
+# (Hadoop 3.4.2 next to Spark's 3.5.0, Parquet 1.16 next to 1.17). Verified in TODO 7.1.
+ARG DELTA_VERSION=4.5.0
+ARG DELTA_SPARK=4.2
+RUN set -e; \
+    cd /opt/spark/extra-jars; \
+    maven=https://repo1.maven.org/maven2/io/delta; \
+    for path in \
+        "delta-spark_${DELTA_SPARK}_2.13/${DELTA_VERSION}/delta-spark_${DELTA_SPARK}_2.13-${DELTA_VERSION}.jar" \
+        "delta-storage/${DELTA_VERSION}/delta-storage-${DELTA_VERSION}.jar"; \
+    do \
+        jar=$(basename "$path"); \
+        curl -fsSL "$maven/$path" -o "$jar"; \
+        echo "$(curl -fsSL "$maven/$path.sha1")  $jar" | sha1sum -c -; \
+    done
 # Read by sales_pipeline.config (spark.jars accepts globs)
 ENV SALES_PIPELINE_SPARK_JARS=/opt/spark/extra-jars/*.jar

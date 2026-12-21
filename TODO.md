@@ -193,7 +193,9 @@ Substeps:
 
 ## Step 7: Table format (Delta Lake or Iceberg)
 
-- [ ] **7.1** Choose Delta Lake or Iceberg and **check compatibility with the PySpark 4.2** in `uv.lock`; add the dependency and the session config
+- [x] **7.1** Choose Delta Lake or Iceberg and **check compatibility with the PySpark 4.2** in `uv.lock`; add the dependency and the session config
+
+  Done: **Delta Lake 4.5.0**. Compatibility decided it: Maven Central has `delta-spark_4.2_2.13` 4.5.0 (built against Spark 4.2.0, Scala 2.13, like PySpark 4.2.0), while Iceberg's Spark runtime exists only for Spark 4.0 and 4.1. The jars in the devcontainer image (`delta-spark` + `delta-storage`, SHA-1 verified, their own layer; the rest of what Ivy resolves duplicates Spark's own jars in older versions), the `delta-spark` Python package pinned to the same version, `DELTA_OPTIONS` (extension + catalog) in `build_spark`, the Delta jars in the tests' session, and a Delta round trip in `check_lake`. Verified locally and on RustFS (s3a): write / read, dynamic partition overwrite, `MERGE`, schema evolution, time travel, history, `OPTIMIZE`, `VACUUM`, an empty table keeping its schema; `check_lake` OK; the scheduled jobs (still Parquet) pass with the Delta session; 232 tests. Planted bugs: 3 of 3
 - [ ] **7.2** Migrate bronze / silver / gold to the chosen format
 - [ ] **7.3** `MERGE` into silver: upsert by event key, so re-sent and re-processed events never duplicate (idempotent loads)
 - [ ] **7.4** Time travel (read a previous version) and schema evolution (a new nullable field from the producer)

@@ -8,6 +8,14 @@ from sales_pipeline.config import Settings, load_settings
 
 AQE_EXCLUDED_RULES = "org.apache.spark.sql.execution.adaptive.AQEPropagateEmptyRelation"
 
+# Delta Lake (TODO Step 7): its SQL commands and table operations (the extension) and its
+# catalog in place of Spark's own, which then knows Delta tables. The jars come from the
+# image (/opt/spark/extra-jars, through SALES_PIPELINE_SPARK_JARS), not from the internet
+DELTA_OPTIONS = {
+    "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
+    "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
+}
+
 
 def build_spark(app_name: str, settings: Settings | None = None) -> SparkSession:
     """Create (or reuse) the SparkSession of a job.
@@ -44,7 +52,7 @@ def build_spark(app_name: str, settings: Settings | None = None) -> SparkSession
         builder = builder.master(settings.spark_master)
     if settings.spark_jars:
         builder = builder.config("spark.jars", expand_jars(settings.spark_jars))
-    for key, value in s3a_options(settings).items():
+    for key, value in {**DELTA_OPTIONS, **s3a_options(settings)}.items():
         builder = builder.config(key, value)
 
     spark = builder.getOrCreate()

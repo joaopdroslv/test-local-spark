@@ -6,6 +6,9 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "apscheduler>=3.11.3,<4",
+    # The Python API (DeltaTable) of the Delta jars baked into the image: the same version as
+    # DELTA_VERSION in .devcontainer/Dockerfile
+    "delta-spark==4.5.0",
     "pyspark>=4.2.0",
 ]
 

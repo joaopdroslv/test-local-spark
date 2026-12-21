@@ -85,7 +85,7 @@ docker compose down -v              # ... and delete the volumes: all lake data 
 
 From the devcontainer the lake is at `http://host.docker.internal:9100`: the devcontainer is not on the compose network, so it reaches RustFS through the port published on the host.
 
-Spark reads and writes the lake through `s3a://` paths (Hadoop's S3 client). The jars it needs are baked into the devcontainer image, so after pulling changes to `.devcontainer/` rebuild the container. To check the whole setup end to end:
+Spark reads and writes the lake through `s3a://` paths (Hadoop's S3 client), and its tables will be Delta Lake tables (Step 7). The jars it needs (S3 client, Delta Lake) are baked into the devcontainer image, so after pulling changes to `.devcontainer/` rebuild the container. To check the whole setup end to end:
 
 ```bash
 uv run python -m sales_pipeline.tools.check_lake   # write, list, read back and delete test data on the lake
@@ -173,7 +173,7 @@ Settings come from environment variables (see `src/sales_pipeline/config.py`); t
 | `SALES_PIPELINE_SPARK_MASTER` | unset | Spark master URL (e.g. `local[4]`); unset = `spark-submit --master`, or `local[*]` with plain `python` |
 | `SALES_PIPELINE_LOG_LEVEL` | `INFO` | level of the pipeline's own logs (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `SALES_PIPELINE_SPARK_LOG_LEVEL` | `WARN` | level of Spark's JVM logs; only `WARN` or quieter (`ERROR`, `OFF`) has an effect |
-| `SALES_PIPELINE_SPARK_JARS` | unset (set by the devcontainer image) | extra jars for Spark, comma-separated, globs allowed (the s3a jars) |
+| `SALES_PIPELINE_SPARK_JARS` | unset (set by the devcontainer image) | extra jars for Spark, comma-separated, globs allowed (the s3a and Delta Lake jars) |
 | `SALES_PIPELINE_LAKE_ENDPOINT` | `http://host.docker.internal:9100` | S3 API of the lake; `http://rustfs:9000` from containers on the compose network |
 | `SALES_PIPELINE_LAKE_ACCESS_KEY` | `sales-pipeline` | lake credentials (local RustFS defaults) |
 | `SALES_PIPELINE_LAKE_SECRET_KEY` | `sales-pipeline-secret` | never shown when settings are logged or printed |

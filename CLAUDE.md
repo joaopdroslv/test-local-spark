@@ -37,6 +37,7 @@ In the **same commit** that completes a substep:
 - Dependencies are managed with `uv` only (`uv add`, `uv add --dev`, `uv sync --frozen --all-packages`); never `pip install`. `uv.lock` is committed.
 - **uv workspace**: the root project is the pipeline (`sales-pipeline`, `src/sales_pipeline/`); the simulated source systems are separate member packages under `sources/` (`rees46-producer`, `simulated-erp`), each with its own `pyproject.toml` and dependencies, sharing the one `uv.lock`. `uv sync` alone installs only the root (plus its dev group, which includes the producer for the contract test): use `--all-packages`. Add a dependency to a member with `uv add --package <name> <dep>`. The pipeline never imports a source package (except that dev-only contract test), and the sources never import `sales_pipeline`: their only link is `docs/data-contract.md`.
 - **s3a jars are baked into the devcontainer image** (TODO 5.4), in `/opt/spark/extra-jars/`: `hadoop-aws` 3.5.0 (must equal the Hadoop bundled with PySpark 4.2: `hadoop-client-api-3.5.0.jar`), AWS SDK `bundle` 2.35.4 (~650 MB) and `analyticsaccelerator-s3` 1.3.1, the versions hadoop-aws 3.5.0's POM declares. Downloaded at build time with SHA-1 verification; the image sets `SALES_PIPELINE_SPARK_JARS=/opt/spark/extra-jars/*.jar`. When PySpark is upgraded, check its Hadoop version and update the three `ARG`s together. Not `spark.jars.packages`: a job must not need internet (or 650 MB) to start.
+- **Delta Lake jars baked in too** (TODO 7.1): `delta-spark_4.2_2.13` 4.5.0 and `delta-storage` 4.5.0, in the same folder, their own image layer, SHA-1 verified. The artifact is built per Spark minor version (`delta-spark_<spark>_<scala>`): the Dockerfile's `DELTA_SPARK` must equal PySpark's major.minor, and `DELTA_VERSION` the Python package's pin (`delta-spark==4.5.0` in `pyproject.toml`, the `DeltaTable` API); upgrade the three together. Only those two jars: the rest of the POM's dependencies (Delta Kernel, the Unity Catalog client) aren't needed for tables by path. `build_spark` configures every session for Delta (`DELTA_OPTIONS`), so a session without the jars (an old image: rebuild it) fails on Delta operations.
 - **SQLite JDBC driver baked in too** (TODO 4.4): `sqlite-jdbc` 3.54.1.0 in the same folder, in its own image layer (changing it doesn't download the s3a jars again), so the `*.jar` glob picks it up; `build-erp` finds it with its own glob (`ERP_JDBC_JARS`, default `/opt/spark/extra-jars/sqlite-jdbc-*.jar`). It has no required dependencies. After a change to `.devcontainer/Dockerfile`, rebuild the devcontainer (and `docker build -t sales-pipeline-dev:local .devcontainer` for host-side checks).
 
 ### Checking inside the maintainer's running devcontainer
@@ -224,6 +225,11 @@ Tooling notes:
   - It counts the rows that really passed: an action that stops early (`limit(5).collect()`) gives 5 of 1000. And an observed DataFrame counts for **one** query: used in a second action, `get` keeps the first action's numbers (a full write after a `limit(5)` still says 5); used on two branches of one query (a union of two filters of it), its rows were counted once (1000, not 2000). Observe a DataFrame that feeds exactly one write, and keep an unobserved one for anything else (the silver events job observes `events` for the write and passes the plain one to `log_summary`).
   - **Adaptive execution loses the counts of an empty result** (found on the stack: the silver events job failed on its first runs). When a shuffle stage's output is empty, AQE's rule `AQEPropagateEmptyRelation` replaces the rest of the plan by an empty relation, the observation node with it, and `get` fails inside PySpark (`PythonSQLUtils.toPyRow`: `java.lang.AssertionError: assertion failed`). It took an observed DataFrame, a filter leaving no rows, then a `repartition` (as `lake.overwrite_partitions` does): 1000 rows observed, 0 written. Without AQE, without the shuffle, or with that rule excluded, `get` gave 1000. An empty write is common here (the quarantine, usually; landing without lines in the window), so `build_spark` excludes the rule (`spark.sql.adaptive.optimizer.excludedRules`); queries that turn out empty still run, over no rows, with the same result.
   - Why not `count()` after the write: it is another pass over the input (for bronze, every gzipped landing file again), and an input that changes meanwhile gives another number (landing gets a batch every few seconds), so a correct run would fail to reconcile. The writes' outputs are counted by reading them back (Parquet: cheap): that is what is stored.
+- Verified while choosing the table format (7.1, Delta Lake 4.5.0 on Spark 4.2.0):
+  - Delta publishes one artifact per Spark minor version (`io.delta:delta-spark_4.2_2.13`); Maven's search index lagged behind (it listed only `delta-spark_2.13` up to 4.0.0): list `https://repo1.maven.org/maven2/io/delta/` itself. Iceberg had no runtime for Spark 4.2 (`iceberg-spark-runtime-4.0` / `4.1` only, up to 1.12.0).
+  - Ivy (`spark.jars.packages`) resolved 30 jars for Delta, most of them older copies of jars PySpark already ships (Hadoop 3.4.2, Parquet 1.16, Jackson 2.15). With only `delta-spark` + `delta-storage` added, every operation Step 7 needs worked, locally and on RustFS through s3a: write / read, dynamic partition overwrite, `MERGE` through `DeltaTable`, `mergeSchema`, time travel (`versionAsOf`), history, `OPTIMIZE` (39 files into 3), `VACUUM`, and an empty table that keeps its schema in the log.
+  - A session needs both `spark.sql.extensions` and `spark.sql.catalog.spark_catalog` (`DELTA_OPTIONS`): without the catalog even writing a table by path failed (a planted bug in 7.1).
+  - Delta's own jobs on a tiny table: reading the log's state ran 50 tasks, `VACUUM` 10,000 (to look at in 7.5).
 - Transformations are pure functions (`DataFrame -> DataFrame`) in `transforms/`, with all I/O kept in the jobs.
 - Jobs get their session from `sales_pipeline.spark.build_spark(app_name)`; never build a `SparkSession` or call `.master()` in job code. The master comes from `SALES_PIPELINE_SPARK_MASTER`, `spark-submit --master`, or Spark's `local[*]` default.
 
@@ -263,7 +269,7 @@ Every job in `src/sales_pipeline/jobs/` follows the same shape (see `jobs/silver
 ## Test conventions
 
 - `pytest` + `chispa` (`assert_df_equality` shows which row/column differs). Config in `pyproject.toml` (`--import-mode=importlib`: tests import the installed package).
-- One `spark` fixture for the whole run (`tests/conftest.py`, scope `session`): built with `build_spark()` and **explicit** `Settings` (never the caller's env), `local[1]`, 1 shuffle partition, time zone UTC, and only the SQLite JDBC jar when the image has it (no s3a jars: unit tests never touch the lake). Tests must not change global session state.
+- One `spark` fixture for the whole run (`tests/conftest.py`, scope `session`): built with `build_spark()` and **explicit** `Settings` (never the caller's env), `local[1]`, 1 shuffle partition, time zone UTC, and only the SQLite JDBC and Delta jars when the image has them (no s3a jars: unit tests never touch the lake). Tests must not change global session state.
 - Test transforms with tiny hand-built DataFrames that state the case being tested; declare the expected schema as a DDL string (`"id int, value string"`) so types are exact.
 - Input builders: a fixture builds the input DataFrame from partial dicts over a plausible default row, so each test only writes the fields its case is about (e.g. `make_raw(*overrides)` over `DEFAULT_EVENT` in `tests/tools/profile_source/test_profile.py`).
 - Compare whole results with `assert_df_equality(..., ignore_nullable=True)`: schema, values **and row order** (the sort is part of each function's contract).
@@ -303,7 +309,9 @@ Step 6 so far: bronze (6.1, `jobs/bronze/events.py`: landing -> `s3a://bronze/ev
 
 Row counts are reconciled on each run (6.9, `quality/reconciliation.py`): bronze checks that it wrote every landing line it read, silver events that every bronze row it read was quarantined, left out as an older day's event, written or dropped as a duplicate; both fail otherwise. The counts are taken while the writes run (`DataFrame.observe`), with AQE's empty-relation rule excluded in `build_spark` so an empty write keeps them.
 
-**Next:** Step 7, a table format (7.1: Delta Lake or Iceberg, checked against PySpark 4.2). 5.7 (injected data issues) comes back before Step 8.
+Step 7 so far: the table format is **Delta Lake** 4.5.0 (7.1: its jars in the image, `delta-spark` for the Python API, every session configured by `build_spark`, `check_lake` also writes and reads a Delta table); the layers are still plain Parquet.
+
+**Next:** 7.2, migrate bronze / silver / gold to Delta. 5.7 (injected data issues) comes back before Step 8.
 
 **Layout:**
 ```
@@ -338,7 +346,8 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
                          docs/data-contract.md in code)
   spark.py               build_spark(app_name): SparkSession factory, no hardcoded master, session
                          time zone UTC, AQE without AQEPropagateEmptyRelation (AQE_EXCLUDED_RULES:
-                         it loses observed counts); adds the jars (expand_jars) and the s3a options
+                         it loses observed counts), Delta Lake's extension and catalog
+                         (DELTA_OPTIONS); adds the jars (expand_jars) and the s3a options
                          (s3a_options)
   jobs/                  the pipeline's entrypoints, one main() per job, owning all I/O;
                          jobs/<layer>/<table>.py builds s3a://<layer>/<table>; each: KEY, its
@@ -377,7 +386,8 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     gold/top_customers.py  the same for top_customers, check_unique (month, user_hash)
   tools/                 run by hand now and then, not scheduled; each tool's code lives with it
     check_lake.py          lake smoke test: write 1000 rows to s3a://<bucket>/_lake_check-<id>, list,
-                           read back (exceptAll both ways), delete
+                           read back (check_read_back: exceptAll both ways); the same as a Delta
+                           table (<id>-delta: a commit in _delta_log, read back); delete both
     profile_source/        profile of data/source/rees46/*.csv.gz (python -m ...tools.profile_source)
       __main__.py            the entrypoint: reads once, repartition + persist (DISK_ONLY), then
                              show()s the profile tables
@@ -429,11 +439,12 @@ src/sales_pipeline/    the package, installed in editable mode by `uv sync`:
     reconciliation.py      reconcile (rows read = the sum of where they went, a dropped part as the
                            difference, >= 0; logs one line or raises ReconciliationError)
 tests/                 pytest suite
-  conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC jar)
+  conftest.py            session-scoped `spark` fixture (local[1], 1 shuffle partition, UTC, SQLite JDBC and Delta jars: TEST_JARS)
   test_smoke.py          the test setup itself works (JVM, fixture, chispa)
   test_config.py         defaults, env overrides, lake_uri, secret never in repr (pure Python)
   test_spark.py          expand_jars, s3a_options (pure Python); the session time zone is UTC, AQE's
-                         excluded rule
+                         excluded rule, Delta's options; a Delta table read back as written, an
+                         empty one keeps its schema
   test_lake.py           overwrite_partitions replaces only the partitions written; overwrite replaces
                          the whole table with one file; list_files, delete; read_table (a table,
                          none, no data files); read_back (from a partition on, a write of no rows)
@@ -590,3 +601,4 @@ Append one line per decision (date, what, why).
 - 2026-12-21: Keyword arguments in every call to our own functions with two or more arguments (2.12, a refactor; the maintainer's style). Done with an AST script over the repo (src, tests, scripts, sources): each positional argument of a call to a function defined in the repo got its parameter's name, 247 calls in 41 files; calls into libraries untouched, `*args` kept positional (Python can't name them). Not enforced in the signatures (a bare `*` would make the parameters keyword-only and Python would refuse positional calls): the convention is written in "Code conventions". Verified: a static check that every keyword names a parameter of the function called (the jobs' `main()` included, which tests don't call), no positional-only parameters, the 229 tests, and the 9 jobs plus `check_lake` run on the stack (exit 0).
 - 2026-12-21: Formatters back to **isort + black** (1.5, the maintainer's habit: `isort .`, then `black .`, before each commit), reversing 1.1's ruff-only setup; ruff stays as the linter only, without its import rule (`I`), so imports have one owner (isort, `profile = "black"` so it never fights black). `ruff format` dropped: close to black but not identical, and two formatters would keep undoing each other. On the code formatted by ruff until now, isort changed nothing and black changed 3 files (same AST as before). Run by hand, like the rest of the checks: pre-commit hooks stay a suggestion.
 - 2026-12-21: A blank line opens every function and class body, after the header or after the docstring, which stays glued to the header (1.6, the maintainer's style). Added by a script (AST for the definitions and docstrings, tokens for where a multi-line signature ends): 383 lines in 64 files, each file with the same AST. Black keeps such lines but never adds them, so the rule is in "Code conventions" and new code follows it by hand; no checker in the repo (supporting code kept minimal).
+- 2026-12-21: **Delta Lake** as the table format (7.1), chosen by compatibility before taste: Delta 4.5.0 is built for Spark 4.2 (`delta-spark_4.2_2.13`), Iceberg had no runtime for Spark 4.2 yet. It also fits the project's minimal setup: tables by path (`s3a://silver/events`, as today), no catalog service. Jars baked into the image like the s3a ones (no internet at a job's start), only `delta-spark` + `delta-storage` (what Ivy resolves adds older duplicates of Spark's own jars); the `delta-spark` Python package pinned to the same version for `DeltaTable`. Every session is configured for Delta in `build_spark` (extension + catalog), the tests' too (`TEST_JARS`). Verified locally and on RustFS: every operation Step 7 needs (see "Spark guidelines"), `check_lake` with a Delta round trip, and the scheduled jobs (still writing Parquet) passing with the Delta session.

@@ -1,6 +1,7 @@
-"""Unit tests of the SparkSession factory and its helpers (only the last test needs Spark)."""
+"""Unit tests of the SparkSession factory and its helpers (the last ones need Spark)."""
 
 import pytest
+from chispa import assert_df_equality
 
 from sales_pipeline.config import load_settings
 from sales_pipeline.spark import expand_jars, s3a_options
@@ -50,3 +51,38 @@ def test_adaptive_execution_keeps_empty_queries_as_planned(spark):
     assert spark.conf.get("spark.sql.adaptive.optimizer.excludedRules") == (
         "org.apache.spark.sql.execution.adaptive.AQEPropagateEmptyRelation"
     )
+
+
+def test_sessions_are_set_up_for_delta_lake(spark):
+
+    assert spark.conf.get("spark.sql.extensions") == "io.delta.sql.DeltaSparkSessionExtension"
+    assert spark.conf.get("spark.sql.catalog.spark_catalog") == (
+        "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+    )
+
+
+def test_a_delta_table_is_read_back_as_written(spark, tmp_path):
+
+    rows = spark.createDataFrame([(1, "a"), (2, "b")], "id bigint, value string")
+
+    rows.write.format("delta").save(str(tmp_path / "table"))
+
+    assert_df_equality(
+        spark.read.format("delta").load(str(tmp_path / "table")),
+        rows,
+        ignore_row_order=True,
+    )
+
+
+def test_an_empty_delta_table_keeps_its_schema(spark, tmp_path):
+
+    # Plain Parquet can't: a write of no rows leaves no data file to read the schema from
+    # (UNABLE_TO_INFER_SCHEMA); Delta keeps it in the table's log
+    spark.createDataFrame([], "id bigint, value string").write.format("delta").save(
+        str(tmp_path / "table")
+    )
+
+    table = spark.read.format("delta").load(str(tmp_path / "table"))
+
+    assert table.schema.simpleString() == "struct<id:bigint,value:string>"
+    assert table.count() == 0
